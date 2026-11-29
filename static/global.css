@@ -61,6 +61,7 @@ button:hover:not(:disabled), input[type="button"]:hover:not(:disabled), input[ty
 button:disabled {
     opacity: 0.5;
     cursor: not-allowed;
+    background: rgb(112, 1, 1);
 }
 
 ul, ol {

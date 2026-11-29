@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>File IO - The Internet Library</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="/">Home</a></p>
+    <h1>File IO</h1>
+    <hr>
+    
+    <h2>Contents</h2>
+    <ul>
+        <li><a href="#what">What is IO</a></li>
+        <li><a href="#when-why">When and Why should you use File IO?</a></li>
+        <li><a href="#how">How does File IO work?</a></li>
+        <li><a href="#source-code">Source Code</a></li>
+    </ul>
+    
+    <hr>
+
+    <div id="what">
+        <h3 id="what-title">What is IO</h3>
+        <p>
+            File IO is a way of communicating with storage by reading from and writing to files via OS syscalls or standard library wrappers.
+            In C, the portable way to read and write files is <strong>&lt;stdio.h&gt;</strong> (Standard IO), while <strong>&lt;unistd.h&gt;</strong> (POSIX/Linux/MSYS2) provides wrappers around low-level syscalls like <strong>open</strong>, <strong>read</strong>, <strong>write</strong>, and <strong>close</strong>.
+        </p>
+    </div>
+
+    <div id="when-why">
+        <h3 id="when-why-title">When and Why should you use File IO?</h3>
+        <p>
+            There are a ton of possibilities for when to use File IO. For example, say you are developing an app and want customizable background colors or themes.
+            If you hardcode them, changing a color means editing the source code, recompiling, and re-running.
+            With File IO, your app can read a config file, look up a key (like <strong>bkcolor</strong>), and apply it—letting users change settings whenever they want without recompiling.
+            Similarly, interpreters like Python read source files from disk and compile them into bytecode for execution.
+        </p>
+        <p>Key benefits:</p>
+        <ol>
+            <li>Apps that are easy to configure</li>
+            <li>Pre-made or shareable settings profiles</li>
+            <li>No shipping binaries locked to one user's preferences</li>
+        </ol>
+        <p>
+            Also, on Linux, (almost) everything is a file—meaning using standard file operations you can inspect processes, read device interfaces, write to terminals, and tune kernel parameters.
+        </p>
+    </div>
+
+    <div id="how">
+        <h3>How does File IO work?</h3>
+        <p>
+            On Windows, the OS uses handles. A handle is an opaque reference (an index into the process handle table) to a kernel resource managed by the Object Manager. A file handle refers to a kernel file object. You open a file using
+            <strong><a href="https://learn.microsoft.com/en-us/windows/win32/api/fileapi/nf-fileapi-createfilew" target="_blank" rel="noopener noreferrer">CreateFileW</a></strong>
+            and close it via <strong><a href="https://learn.microsoft.com/en-us/windows/win32/api/handleapi/nf-handleapi-closehandle" target="_blank" rel="noopener noreferrer">CloseHandle</a></strong>.
+        </p>
+        <p>
+            On Linux (and other UNIX-like systems), the OS uses file descriptors (<strong>fd</strong>). An fd is a non-negative integer returned by the
+            <strong><a href="/shelf/man/2/open.html" target="_blank">open() syscall</a></strong> and closed by the <strong><a href="/shelf/man/2/close.html" target="_blank">close() syscall</a></strong>.
+            Using an fd, you can write data with the <strong><a href="/shelf/man/2/write.html" target="_blank">write() syscall</a></strong>
+            and read data with the <strong><a href="/shelf/man/2/read.html" target="_blank">read() syscall</a></strong>.
+        </p>
+        <p>
+            In standard C (<code>&lt;stdio.h&gt;</code>), streams use an opaque <strong>FILE*</strong> pointer, which wraps the underlying OS file descriptor or Windows handle along with a user-space buffer.
+            The <strong><a href="/shelf/man/3/fopen.html" target="_blank">fopen() function</a></strong>
+            opens a <code>FILE*</code>, and <strong><a href="/shelf/man/3/fclose.html" target="_blank">fclose()</a></strong> closes it.
+            Use <strong><a href="/shelf/man/3/fscanf.html" target="_blank">fscanf()</a></strong> and <strong><a href="/shelf/man/3/fprintf.html" target="_blank">fprintf()</a></strong> for formatted text, or <code>fread()</code> and <code>fwrite()</code> for raw binary or block data.
+        </p>
+    </div>
+
+    <div id="source-code">
+        <h3 id="source-code-title">Source Code</h3>
+        <p>
+            Since the full source code of all three examples is kept separate, use these links:
+        </p>
+        <ol>
+            <li><a href="/source/fileio-windows.c">Windows Source</a></li>
+            <li><a href="/source/fileio-unix.c">UNIX/Linux Source</a></li>
+            <li><a href="/source/fileio-stdlibc.c">Stdlibc Source</a></li>
+        </ol>
+    </div>
+</body>
+</html>
