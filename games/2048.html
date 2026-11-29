@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>2048 - The internet library</title>
+    <link rel="stylesheet" href="/static/global.css">
+    <style>
+        .g2-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.75rem 1.25rem;
+            align-items: center;
+            margin: 0.75rem 0;
+        }
+        .g2-stat {
+            border: 1px solid #2a2a2a;
+            background: #151515;
+            padding: 0.45rem 0.85rem;
+        }
+        .g2-board {
+            display: grid;
+            grid-template-columns: repeat(4, 1fr);
+            gap: 10px;
+            width: min(380px, 92vw);
+            aspect-ratio: 1 / 1;
+            background: #161616;
+            border: 1px solid #2f2f2f;
+            padding: 10px;
+            box-sizing: border-box;
+            margin: 0.75rem 0;
+            touch-action: none;
+            user-select: none;
+        }
+        .g2-cell {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            background: #202020;
+            border: 1px solid #2c2c2c;
+            font-weight: bold;
+            font-size: 1.45rem;
+            color: #e6edf3;
+        }
+        .v-2    { background: #1e242b; color: #c9d1d9; }
+        .v-4    { background: #222c36; color: #d0d7de; }
+        .v-8    { background: #2c3a26; color: #9be9a8; }
+        .v-16   { background: #2d4628; color: #6ee787; }
+        .v-32   { background: #1f4448; color: #79c0ff; }
+        .v-64   { background: #1c3a5e; color: #a5d6ff; }
+        .v-128  { background: #3b2d54; color: #d2a8ff; font-size: 1.3rem; }
+        .v-256  { background: #4a2a5c; color: #e2c5ff; font-size: 1.3rem; }
+        .v-512  { background: #5a3818; color: #ffa657; font-size: 1.3rem; }
+        .v-1024 { background: #632b1c; color: #ff7b72; font-size: 1.1rem; }
+        .v-2048 { background: #235c36; color: #ffffff; border-color: #6ee787; font-size: 1.1rem; }
+        .v-high { background: #5c1f3a; color: #ffffff; font-size: 1.05rem; }
+        .g2-msg {
+            min-height: 1.4rem;
+            color: #6ee787;
+            margin: 0.4rem 0;
+        }
+        .g2-msg.over {
+            color: #f87171;
+        }
+        .meta-line {
+            color: #9aa5b4;
+            font-size: 0.9rem;
+        }
+    </style>
+</head>
+<body>
+    <p><a href="/">Home</a> | <a href="/games/">Games</a></p>
+    <h1>2048</h1>
+    <hr>
+
+    <div class="g2-bar">
+        <div class="g2-stat">Score: <strong id="g2-score">0</strong></div>
+        <div class="g2-stat">Best: <strong id="g2-best">0</strong></div>
+        <button type="button" onclick="newGame()">New Game</button>
+    </div>
+
+    <div id="g2-board" class="g2-board" aria-label="2048 grid"></div>
+    <p id="g2-status" class="g2-msg" role="status" aria-live="polite"></p>
+    <p class="meta-line">Controls: Arrow keys, WASD, HJKL, or swipe.</p>
+
+    <script>
+        const boardEl = document.getElementById("g2-board");
+        const scoreEl = document.getElementById("g2-score");
+        const bestEl = document.getElementById("g2-best");
+        const statusEl = document.getElementById("g2-status");
+
+        const BEST_KEY = "inetdotlib_2048_best";
+        let grid = [];
+        let score = 0;
+        let best = Number(localStorage.getItem(BEST_KEY) || 0);
+        let wonAnnounced = false;
+
+        bestEl.textContent = best;
+
+        function emptyCells() {
+            const list = [];
+            for (let r = 0; r < 4; r++) {
+                for (let c = 0; c < 4; c++) {
+                    if (grid[r][c] === 0) list.push([r, c]);
+                }
+            }
+            return list;
+        }
+
+        function spawnTile() {
+            const empty = emptyCells();
+            if (!empty.length) return false;
+            const [r, c] = empty[Math.floor(Math.random() * empty.length)];
+            grid[r][c] = Math.random() < 0.9 ? 2 : 4;
+            return true;
+        }
+
+        function slideLine(line) {
+            const nums = line.filter(v => v !== 0);
+            const out = [];
+            let gained = 0;
+            for (let i = 0; i < nums.length; i++) {
+                if (i + 1 < nums.length && nums[i] === nums[i + 1]) {
+                    const merged = nums[i] * 2;
+                    out.push(merged);
+                    gained += merged;
+                    i++;
+                } else {
+                    out.push(nums[i]);
+                }
+            }
+            while (out.length < 4) out.push(0);
+            return { row: out, gained };
+        }
+
+        function canMove() {
+            if (emptyCells().length > 0) return true;
+            for (let r = 0; r < 4; r++) {
+                for (let c = 0; c < 4; c++) {
+                    const v = grid[r][c];
+                    if (r + 1 < 4 && grid[r + 1][c] === v) return true;
+                    if (c + 1 < 4 && grid[r][c + 1] === v) return true;
+                }
+            }
+            return false;
+        }
+
+        function render() {
+            boardEl.innerHTML = "";
+            for (let r = 0; r < 4; r++) {
+                for (let c = 0; c < 4; c++) {
+                    const val = grid[r][c];
+                    const cell = document.createElement("div");
+                    cell.className = "g2-cell" + (val ? (val <= 2048 ? ` v-${val}` : " v-high") : "");
+                    cell.textContent = val ? String(val) : "";
+                    boardEl.appendChild(cell);
+                }
+            }
+            scoreEl.textContent = String(score);
+            if (score > best) {
+                best = score;
+                bestEl.textContent = String(best);
+                localStorage.setItem(BEST_KEY, String(best));
+            }
+        }
+
+        function move(dir) {
+            let moved = false;
+            let totalGain = 0;
+
+            for (let i = 0; i < 4; i++) {
+                let line = [];
+                for (let j = 0; j < 4; j++) {
+                    if (dir === "left") line.push(grid[i][j]);
+                    if (dir === "right") line.push(grid[i][3 - j]);
+                    if (dir === "up") line.push(grid[j][i]);
+                    if (dir === "down") line.push(grid[3 - j][i]);
+                }
+
+                const { row, gained } = slideLine(line);
+                totalGain += gained;
+
+                for (let j = 0; j < 4; j++) {
+                    let r = i, c = j;
+                    if (dir === "right") { r = i; c = 3 - j; }
+                    if (dir === "up")    { r = j; c = i; }
+                    if (dir === "down")  { r = 3 - j; c = i; }
+                    if (grid[r][c] !== row[j]) moved = true;
+                    grid[r][c] = row[j];
+                }
+            }
+
+            if (!moved) return;
+
+            score += totalGain;
+            spawnTile();
+            render();
+
+            if (!wonAnnounced && grid.some(r => r.includes(2048))) {
+                wonAnnounced = true;
+                statusEl.textContent = "You reached 2048! Keep going or start a new game.";
+                statusEl.className = "g2-msg";
+            } else if (!canMove()) {
+                statusEl.textContent = "Game over — no moves left.";
+                statusEl.className = "g2-msg over";
+            }
+        }
+
+        function newGame() {
+            grid = Array.from({ length: 4 }, () => [0, 0, 0, 0]);
+            score = 0;
+            wonAnnounced = false;
+            statusEl.textContent = "";
+            statusEl.className = "g2-msg";
+            spawnTile();
+            spawnTile();
+            render();
+        }
+
+        document.addEventListener("keydown", e => {
+            const map = {
+                ArrowLeft: "left", a: "left", A: "left", h: "left", H: "left",
+                ArrowRight: "right", d: "right", D: "right", l: "right", L: "right",
+                ArrowUp: "up", w: "up", W: "up", k: "up", K: "up",
+                ArrowDown: "down", s: "down", S: "down", j: "down", J: "down"
+            };
+            const dir = map[e.key];
+            if (!dir) return;
+            e.preventDefault();
+            move(dir);
+        });
+
+        let touchX = 0, touchY = 0;
+        boardEl.addEventListener("touchstart", e => {
+            if (e.touches.length === 1) {
+                touchX = e.touches[0].clientX;
+                touchY = e.touches[0].clientY;
+            }
+        }, { passive: true });
+
+        boardEl.addEventListener("touchend", e => {
+            if (!e.changedTouches.length) return;
+            const dx = e.changedTouches[0].clientX - touchX;
+            const dy = e.changedTouches[0].clientY - touchY;
+            if (Math.max(Math.abs(dx), Math.abs(dy)) < 24) return;
+            if (Math.abs(dx) > Math.abs(dy)) {
+                move(dx > 0 ? "right" : "left");
+            } else {
+                move(dy > 0 ? "down" : "up");
+            }
+        }, { passive: true });
+
+        newGame();
+    </script>
+</body>
+</html>

@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Sudoku - The internet library</title>
+    <link rel="stylesheet" href="/static/global.css">
+    <style>
+        .sd-bar {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.5rem 0.75rem;
+            align-items: center;
+            margin: 0.75rem 0;
+        }
+        .sd-board {
+            display: grid;
+            grid-template-columns: repeat(9, 1fr);
+            width: min(414px, 94vw);
+            aspect-ratio: 1 / 1;
+            border: 2px solid #555;
+            background: #141414;
+            margin: 0.75rem 0;
+            user-select: none;
+        }
+        .sd-cell {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            border: 1px solid #282828;
+            font-size: 1.25rem;
+            cursor: pointer;
+            position: relative;
+            background: #181818;
+            color: #79c0ff;
+        }
+        .sd-cell:nth-child(3n) {
+            border-right: 2px solid #555;
+        }
+        .sd-cell:nth-child(9n) {
+            border-right: none;
+        }
+        .sd-cell.box-bottom {
+            border-bottom: 2px solid #555;
+        }
+        .sd-cell.given {
+            color: #e6edf3;
+            font-weight: bold;
+        }
+        .sd-cell.peer {
+            background: #1f242c;
+        }
+        .sd-cell.same-num {
+            background: #243342;
+        }
+        .sd-cell.selected {
+            background: #2b445e;
+            outline: 1px solid #79c0ff;
+        }
+        .sd-cell.conflict {
+            color: #ff7b72;
+            background: #3a1d20;
+        }
+        .sd-notes {
+            display: grid;
+            grid-template-columns: repeat(3, 1fr);
+            width: 100%;
+            height: 100%;
+            font-size: 0.58rem;
+            line-height: 1;
+            color: #9aa5b4;
+            padding: 2px;
+            box-sizing: border-box;
+        }
+        .sd-notes span {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+        }
+        .sd-pad {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 0.35rem;
+            margin: 0.6rem 0;
+        }
+        .sd-pad button {
+            min-width: 2.35rem;
+        }
+        .sd-pad button.active {
+            border-color: #6ee787;
+            color: #6ee787;
+        }
+        .sd-msg {
+            min-height: 1.4rem;
+            color: #6ee787;
+            margin: 0.4rem 0;
+        }
+        .sd-msg.err {
+            color: #f87171;
+        }
+        .meta-line {
+            color: #9aa5b4;
+            font-size: 0.9rem;
+        }
+    </style>
+</head>
+<body>
+    <p><a href="/">Home</a> | <a href="/games/">Games</a></p>
+    <h1>Sudoku</h1>
+    <hr>
+
+    <div class="sd-bar">
+        <label for="sd-diff">Difficulty:</label>
+        <select id="sd-diff">
+            <option value="36">Easy</option>
+            <option value="46" selected>Medium</option>
+            <option value="54">Hard</option>
+        </select>
+        <button type="button" onclick="newPuzzle()">New Puzzle</button>
+        <button type="button" onclick="checkBoard()">Check</button>
+        <button type="button" onclick="solveBoard()">Solve</button>
+        <span class="meta-line">Time: <strong id="sd-timer">00:00</strong></span>
+    </div>
+
+    <div id="sd-board" class="sd-board" role="grid" aria-label="Sudoku board"></div>
+
+    <div class="sd-pad">
+        <button type="button" onclick="enterDigit(1)">1</button>
+        <button type="button" onclick="enterDigit(2)">2</button>
+        <button type="button" onclick="enterDigit(3)">3</button>
+        <button type="button" onclick="enterDigit(4)">4</button>
+        <button type="button" onclick="enterDigit(5)">5</button>
+        <button type="button" onclick="enterDigit(6)">6</button>
+        <button type="button" onclick="enterDigit(7)">7</button>
+        <button type="button" onclick="enterDigit(8)">8</button>
+        <button type="button" onclick="enterDigit(9)">9</button>
+        <button type="button" onclick="enterDigit(0)">Clear</button>
+        <button type="button" id="btn-notes" onclick="toggleNotes()">Notes (N): Off</button>
+    </div>
+
+    <p id="sd-status" class="sd-msg" role="status" aria-live="polite"></p>
+    <p class="meta-line">Controls: Click cell or move with Arrows/HJKL, type 1–9, Backspace to clear, N for pencil notes.</p>
+
+    <script>
+        const boardEl = document.getElementById("sd-board");
+        const diffEl = document.getElementById("sd-diff");
+        const timerEl = document.getElementById("sd-timer");
+        const statusEl = document.getElementById("sd-status");
+        const notesBtn = document.getElementById("btn-notes");
+
+        let solution = [];
+        let puzzle = [];
+        let board = [];
+        let notes = [];
+        let selected = [0, 0];
+        let noteMode = false;
+        let seconds = 0;
+        let timerId = null;
+
+        function setSdStatus(msg, ok = true) {
+            statusEl.textContent = msg;
+            statusEl.className = ok ? "sd-msg" : "sd-msg err";
+        }
+
+        function shuffled(arr) {
+            const a = arr.slice();
+            for (let i = a.length - 1; i > 0; i--) {
+                const j = Math.floor(Math.random() * (i + 1));
+                [a[i], a[j]] = [a[j], a[i]];
+            }
+            return a;
+        }
+
+        function isSafe(g, r, c, num) {
+            for (let i = 0; i < 9; i++) {
+                if (g[r][i] === num || g[i][c] === num) return false;
+            }
+            const br = Math.floor(r / 3) * 3;
+            const bc = Math.floor(c / 3) * 3;
+            for (let dr = 0; dr < 3; dr++) {
+                for (let dc = 0; dc < 3; dc++) {
+                    if (g[br + dr][bc + dc] === num) return false;
+                }
+            }
+            return true;
+        }
+
+        function fillSolved(g) {
+            for (let r = 0; r < 9; r++) {
+                for (let c = 0; c < 9; c++) {
+                    if (g[r][c] === 0) {
+                        for (const num of shuffled([1, 2, 3, 4, 5, 6, 7, 8, 9])) {
+                            if (isSafe(g, r, c, num)) {
+                                g[r][c] = num;
+                                if (fillSolved(g)) return true;
+                                g[r][c] = 0;
+                            }
+                        }
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
+
+        function hasConflict(r, c, val) {
+            if (!val) return false;
+            for (let i = 0; i < 9; i++) {
+                if (i !== c && board[r][i] === val) return true;
+                if (i !== r && board[i][c] === val) return true;
+            }
+            const br = Math.floor(r / 3) * 3;
+            const bc = Math.floor(c / 3) * 3;
+            for (let dr = 0; dr < 3; dr++) {
+                for (let dc = 0; dc < 3; dc++) {
+                    const rr = br + dr, cc = bc + dc;
+                    if ((rr !== r || cc !== c) && board[rr][cc] === val) return true;
+                }
+            }
+            return false;
+        }
+
+        function render() {
+            boardEl.innerHTML = "";
+            const [sr, sc] = selected;
+            const selVal = board[sr][sc];
+
+            for (let r = 0; r < 9; r++) {
+                for (let c = 0; c < 9; c++) {
+                    const cell = document.createElement("div");
+                    cell.className = "sd-cell";
+                    if (r === 2 || r === 5) cell.classList.add("box-bottom");
+
+                    const val = board[r][c];
+                    const isGiven = puzzle[r][c] !== 0;
+                    if (isGiven) cell.classList.add("given");
+
+                    const sameBox = Math.floor(r / 3) === Math.floor(sr / 3) && Math.floor(c / 3) === Math.floor(sc / 3);
+                    if (r === sr && c === sc) {
+                        cell.classList.add("selected");
+                    } else if (selVal && val === selVal) {
+                        cell.classList.add("same-num");
+                    } else if (r === sr || c === sc || sameBox) {
+                        cell.classList.add("peer");
+                    }
+
+                    if (val && hasConflict(r, c, val)) {
+                        cell.classList.add("conflict");
+                    }
+
+                    if (val) {
+                        cell.textContent = String(val);
+                    } else if (notes[r][c].size > 0) {
+                        const ng = document.createElement("div");
+                        ng.className = "sd-notes";
+                        for (let d = 1; d <= 9; d++) {
+                            const sp = document.createElement("span");
+                            sp.textContent = notes[r][c].has(d) ? String(d) : "";
+                            ng.appendChild(sp);
+                        }
+                        cell.appendChild(ng);
+                    }
+
+                    cell.addEventListener("click", () => {
+                        selected = [r, c];
+                        render();
+                    });
+                    boardEl.appendChild(cell);
+                }
+            }
+        }
+
+        function checkSolvedAuto() {
+            for (let r = 0; r < 9; r++) {
+                for (let c = 0; c < 9; c++) {
+                    if (board[r][c] !== solution[r][c]) return;
+                }
+            }
+            clearInterval(timerId);
+            setSdStatus(`Solved in ${timerEl.textContent}!`, true);
+        }
+
+        function enterDigit(d) {
+            const [r, c] = selected;
+            if (puzzle[r][c] !== 0) return;
+
+            if (d === 0) {
+                board[r][c] = 0;
+                notes[r][c].clear();
+                render();
+                return;
+            }
+
+            if (noteMode) {
+                board[r][c] = 0;
+                if (notes[r][c].has(d)) notes[r][c].delete(d);
+                else notes[r][c].add(d);
+            } else {
+                board[r][c] = d;
+                notes[r][c].clear();
+            }
+            render();
+            checkSolvedAuto();
+        }
+
+        function toggleNotes() {
+            noteMode = !noteMode;
+            notesBtn.textContent = `Notes (N): ${noteMode ? "On" : "Off"}`;
+            notesBtn.classList.toggle("active", noteMode);
+        }
+
+        function checkBoard() {
+            let wrong = 0;
+            let empty = 0;
+            for (let r = 0; r < 9; r++) {
+                for (let c = 0; c < 9; c++) {
+                    if (board[r][c] === 0) empty++;
+                    else if (board[r][c] !== solution[r][c]) wrong++;
+                }
+            }
+            if (wrong === 0 && empty === 0) {
+                setSdStatus("Everything is correct — puzzle solved!", true);
+            } else if (wrong > 0) {
+                setSdStatus(`${wrong} incorrect cell(s) found.`, false);
+            } else {
+                setSdStatus(`No errors so far (${empty} cells remaining).`, true);
+            }
+        }
+
+        function solveBoard() {
+            board = solution.map(r => r.slice());
+            notes = Array.from({ length: 9 }, () => Array.from({ length: 9 }, () => new Set()));
+            clearInterval(timerId);
+            render();
+            setSdStatus("Solution revealed.", true);
+        }
+
+        function startTimer() {
+            clearInterval(timerId);
+            seconds = 0;
+            timerEl.textContent = "00:00";
+            timerId = setInterval(() => {
+                seconds++;
+                const mm = String(Math.floor(seconds / 60)).padStart(2, "0");
+                const ss = String(seconds % 60).padStart(2, "0");
+                timerEl.textContent = `${mm}:${ss}`;
+            }, 1000);
+        }
+
+        function newPuzzle() {
+            const g = Array.from({ length: 9 }, () => Array(9).fill(0));
+            fillSolved(g);
+            solution = g.map(r => r.slice());
+
+            const holes = Number(diffEl.value);
+            const coords = shuffled(Array.from({ length: 81 }, (_, i) => [Math.floor(i / 9), i % 9]));
+            for (let i = 0; i < holes; i++) {
+                const [r, c] = coords[i];
+                g[r][c] = 0;
+            }
+
+            puzzle = g.map(r => r.slice());
+            board = g.map(r => r.slice());
+            notes = Array.from({ length: 9 }, () => Array.from({ length: 9 }, () => new Set()));
+            setSdStatus("", true);
+            startTimer();
+            render();
+        }
+
+        document.addEventListener("keydown", e => {
+            if (e.key >= "1" && e.key <= "9") {
+                e.preventDefault();
+                enterDigit(Number(e.key));
+                return;
+            }
+            if (e.key === "Backspace" || e.key === "Delete" || e.key === "0") {
+                e.preventDefault();
+                enterDigit(0);
+                return;
+            }
+            if (e.key === "n" || e.key === "N") {
+                e.preventDefault();
+                toggleNotes();
+                return;
+            }
+            const moves = {
+                ArrowUp: [-1, 0], k: [-1, 0], K: [-1, 0],
+                ArrowDown: [1, 0], j: [1, 0], J: [1, 0],
+                ArrowLeft: [0, -1], h: [0, -1], H: [0, -1],
+                ArrowRight: [0, 1], l: [0, 1], L: [0, 1]
+            };
+            if (moves[e.key]) {
+                e.preventDefault();
+                const [dr, dc] = moves[e.key];
+                selected = [(selected[0] + dr + 9) % 9, (selected[1] + dc + 9) % 9];
+                render();
+            }
+        });
+
+        newPuzzle();
+    </script>
+</body>
+</html>
