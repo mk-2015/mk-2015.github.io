@@ -1,0 +1,98 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Kernel - The Internet Library</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="/">Home</a></p>
+    <h1>Kernel - The core of your OS</h1>
+    <hr>
+
+    <h2>Contents</h2>
+    <ul>
+        <li><a href="#what">What is a Kernel?</a></li>
+        <li><a href="#how">How does a Kernel work?</a></li>
+        <li><a href="#when">When a kernel is used.</a></li>
+        <li><a href="#source">Examples</a></li>
+    </ul>
+
+    <hr>
+
+    <div id="what">
+        <h3>What is a kernel?</h3>
+        <p>
+            A kernel is the hardware manager. It manages all the processes, hardware,
+            memory, I/O, disk, and many more things. A kernel is tied to its architecture like x86
+            or ARM. Most desktops and servers are x86, so most kernels are x86. Each kernel needs to
+            load drivers that communicate with the target hardware. As soon as it finishes, it launches
+            <a href="./init-c.html" target="_blank" rel="noopener noreferrer">the init system</a>.
+        </p>
+    </div>
+
+    <div id="how">
+        <h3>How does a Kernel work?</h3>
+        <p>
+            A kernel works according to its architecture. The architecture specifies what the kernel
+            should initialize, set up, detect, and do. Hot- or cold-plugged devices report what they
+            need, and the kernel answers.
+        </p>
+    </div>
+
+    <div id="when">
+        <h3>When a kernel is used.</h3>
+        <p>
+            Generally, in desktops and servers (and sometimes embedded systems) a kernel is always used. Without
+            it the system cannot run. It sits in the boot pipeline shown below:
+        </p>
+        <pre><code>|----------------|
+|   UEFI/BIOS    | &lt;--- What tells the computer "I AM A COMPUTER"
+|----------------|      The first thing that is started
+       ||
+       ||
+|----------------|
+|   Bootloader   | &lt;---- The thing that loads the kernel and selects the OS.
+|----------------|       Sometimes it also switches to 32-bit mode
+       ||
+       ||
+|----------------|
+|     Kernel     | &lt;---- The hardware manager, memory manager, process watcher,
+|----------------|       driver manager &amp; loader, switches 64-bit, disk manager;
+       ||                the big deal, the core, the uranium rod in a reactor
+       ||
+|----------------|
+|  Init System   | &lt;---- The thing that manages power, logins, starts services, runs
+|----------------|       cron jobs, and manages IPC as well as power.
+       ||
+       ||
+|----------------|
+|   Userspace    | &lt;---- The thing that the user interfaces with: CLI, GUI apps,
+|----------------|       TUI programs, the frontend.
+</code></pre>
+        <p>
+            By the time userspace starts, <strong>UEFI/BIOS</strong> and the
+            <strong>Bootloader</strong> are long gone and have disappeared.
+        </p>
+    </div>
+
+    <div id="source">
+        <h3>Examples</h3>
+        <p>
+            I cannot provide a kernel here—even a simple kernel may range from around 500 to 1,000+ lines of code. Here are some open-source examples:
+        </p>
+        <ol>
+            <li><a href="https://www.kernel.org/" target="_blank" rel="noopener noreferrer">Linux</a> =&gt; The kernel that runs much of the world, including servers and Android phones.</li>
+            <li>
+                <span>BSD</span> =&gt; A family of operating systems and kernels from the Unix history:
+                <ol>
+                    <li><a href="https://cgit.freebsd.org/src/tree/sys" target="_blank" rel="noopener noreferrer">FreeBSD</a> - The kernel family used in PS4 and PS5 system software.</li>
+                    <li><a href="https://github.com/openbsd/src/tree/master/sys" target="_blank" rel="noopener noreferrer">OpenBSD</a> -- The system known for OpenSSH, pf, LibreSSL, OpenBGPD, OpenNTPD, and a focus on security.</li>
+                    <li><a href="https://github.com/NetBSD/src" target="_blank" rel="noopener noreferrer">NetBSD</a> -- Known for portability across a wide range of hardware.</li>
+                </ol>
+            </li>
+        </ol>
+    </div>
+</body>
+</html>
