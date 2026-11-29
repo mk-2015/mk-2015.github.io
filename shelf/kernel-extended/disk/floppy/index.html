@@ -1,0 +1,126 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Disk, FATx &amp; Floppies - Kernels</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="../">&larr; Back to Contents</a></p>
+    <h1>Disk, FATx &amp; Floppies</h1>
+    <hr>
+
+    <p>
+        Persistent storage turns volatile RAM into durable state across reboots.
+        On a 64-bit x86 system with 8 GiB of DDR5 memory, UEFI firmware,
+        minimum USB 2.x support, VGA or GOP display, PS/2 input, and a
+        1 GiB FAT32-formatted disk, block storage spans modern non-volatile
+        media, removable USB mass storage, partition layouts, FATx filesystems,
+        and legacy floppy controllers.
+    </p>
+
+    <p>
+        Because storage devices transfer data in fixed sectors or blocks over
+        asynchronous buses and DMA engines, storage drivers must coordinate
+        sector addressing, partition boundaries, cluster allocation tables, page
+        cache synchronization, and error recovery without corrupting metadata
+        or stalling execution contexts.
+    </p>
+
+    <h2>1. Block Devices, Sectors, LBA &amp; Partition Tables</h2>
+    <p>
+        Storage devices expose data as numbered <strong>sectors</strong> (commonly
+        512 bytes on legacy/emulated media or 4096 bytes on advanced-format
+        drives) addressed via <strong>Logical Block Addressing (LBA)</strong>
+        rather than cylinder-head-sector coordinates. A block driver translates
+        kernel read/write requests into controller commands or DMA descriptors
+        and reports completion through interrupts or completion queues.
+    </p>
+    <ul>
+        <li><strong>MBR &amp; GPT Partitioning:</strong> A 1 GiB disk (or larger drive) may be formatted as a raw superfloppy/volume or partitioned using a Master Boot Record (MBR) or GUID Partition Table (GPT). Partition tables define starting LBA and sector counts for each slice, and UEFI firmware expects an EFI System Partition formatted with FAT32 for boot files.</li>
+        <li><strong>Block Layer &amp; Request Queuing:</strong> Above raw device drivers, a block layer merges adjacent sector requests, enforces device size and alignment bounds, schedules I/O, and feeds cached pages into the filesystem and page cache.</li>
+        <li><strong>USB Mass Storage &amp; Non-Volatile Drives:</strong> On a baseline with minimum USB 2.x support, USB flash drives and enclosures transport storage commands (such as SCSI read/write blocks over Bulk-Only Transport or UAS) over bulk endpoints, requiring DMA-safe buffers and timeout/reset handling on disconnect or stall.</li>
+    </ul>
+
+    <h2>2. The FAT Family (FAT12, FAT16, FAT32 &amp; exFAT)</h2>
+    <p>
+        The <strong>File Allocation Table (FAT)</strong> family organizes a volume
+        into a reserved region (containing the boot sector / BIOS Parameter Block
+        and filesystem information sector on FAT32), one or more <strong>FAT</strong>
+        tables that map cluster chains, a root directory area (fixed on FAT12/16,
+        cluster-chained on FAT32), and a data region divided into fixed-size
+        <strong>clusters</strong> (a power-of-two multiple of sectors).
+    </p>
+    <ul>
+        <li><strong>Cluster Widths &amp; Volume Limits:</strong> FAT12 uses 12-bit cluster entries (suited to floppies and tiny images), FAT16 uses 16-bit entries, and FAT32 uses 28-bit cluster entries inside 32-bit slots&mdash;fitting a 1 GiB FAT32 disk cleanly with practical cluster sizes (such as 4 KiB or 8 KiB) while keeping FAT table overhead modest.</li>
+        <li><strong>Directory Entries &amp; Long File Names:</strong> Classic 8.3 directory entries store short names, attributes, start cluster, and byte size, while VFAT Long File Name (LFN) entries chain UTF-16 name segments ahead of the short entry so longer filenames coexist with backward compatibility.</li>
+        <li><strong>exFAT &amp; Journaling Trade-Offs:</strong> exFAT removes several FAT32 size and directory constraints and uses a bitmap for allocation, but classic FAT12/16/32 lacks a full metadata journal&mdash;meaning power loss during cluster chain updates or directory edits can leave orphaned clusters or cross-linked entries unless written carefully and checked/repaired.</li>
+    </ul>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Filesystem</th>
+                <th>Cluster Entry Size</th>
+                <th>Typical Use &amp; Characteristics</th>
+                <th>Key Constraints</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>FAT12</strong></td>
+                <td>12-bit</td>
+                <td>1.44 MiB floppy disks and small legacy/boot floppy images.</td>
+                <td>Small cluster count limits maximum volume capacity; packed nibble math.</td>
+            </tr>
+            <tr>
+                <td><strong>FAT16</strong></td>
+                <td>16-bit</td>
+                <td>Small removable media, embedded volumes, and legacy partitions.</td>
+                <td>Fixed root directory count on classic FAT16; cluster size grows with volume size.</td>
+            </tr>
+            <tr>
+                <td><strong>FAT32</strong></td>
+                <td>28-bit (in 32-bit slot)</td>
+                <td>UEFI EFI System Partition, USB drives, and 1 GiB general/exchange volumes.</td>
+                <td>4 GiB minus 1 byte maximum single file size; no native metadata journal.</td>
+            </tr>
+            <tr>
+                <td><strong>exFAT</strong></td>
+                <td>32-bit</td>
+                <td>Large flash media and cross-OS transfer volumes exceeding FAT32 limits.</td>
+                <td>Requires explicit exFAT support beyond baseline FAT12/16/32 drivers.</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h2>3. Floppy Drives &amp; Legacy FDC (NEC 765 / Intel 82077AA)</h2>
+    <p>
+        Before solid-state flash and optical media, <strong>floppy disk
+        drives</strong> (such as 3.5-inch 1.44 MiB high-density disks with 80
+        tracks, 2 heads/sides, and 18 sectors of 512 bytes = 2,880 sectors)
+        were standard removable media on x86 PCs. Unlike modern LBA block
+        devices that hide physical geometry, floppy controllers operate on
+        cylinder, head, and sector (CHS) addresses over a low-speed magnetic
+        interface.
+    </p>
+    <ul>
+        <li><strong>Floppy Disk Controller (FDC) Registers &amp; DMA:</strong> Legacy PC floppy controllers (such as 8272/765 or 82077AA-compatible engines) sit around I/O port base <code>0x3F0</code> (IRQ 6) with Digital Output, Main Status, Data FIFO, Digital Input, and Configuration Control registers, traditionally paired with legacy ISA DMA channel 2 or programmed I/O.</li>
+        <li><strong>Spin-Up Timing, Stepping &amp; Media Change:</strong> Magnetic platters require motor spin-up delays, head seek/step settling times, and retries on CRC/address-mark read errors, while the disk-change line signals when media has been swapped so stale cached sectors or FAT tables are invalidated.</li>
+        <li><strong>Modern Relevance:</strong> Physical floppy drives are rare on modern UEFI x86_64 hardware, but virtual floppy images, retro emulation, and FAT12/CHS experiments still make floppy geometry and controller mechanics a useful reference point.</li>
+    </ul>
+
+    <h2>4. Caching, Consistency &amp; Safe Storage Paths</h2>
+    <p>
+        Reading and writing a 1 GiB FAT32 volume or removable storage safely
+        requires tight coordination between the block layer, filesystem driver,
+        and memory subsystem.
+    </p>
+    <ul>
+        <li><strong>Page Cache &amp; Writeback Discipline:</strong> Caching file data and FAT/directory blocks in RAM speeds up repeated access, while dirty-page tracking, flush/sync operations, and ordered metadata updates reduce corruption risk if power is lost unexpectedly.</li>
+        <li><strong>Bounds &amp; Loop Safety on FAT Chains:</strong> A corrupted or crafted FAT image can contain out-of-range cluster numbers or cyclic cluster chains; a defensive FAT driver must validate cluster bounds and detect loops so directory traversal or file reads cannot hang or overrun buffers.</li>
+        <li><strong>Safe Device Removal &amp; Unmount:</strong> Flushing dirty buffers and completing or canceling pending transfers before unmounting a filesystem or detaching a USB storage device prevents lost writes and stale block references.</li>
+    </ul>
+</body>
+</html>

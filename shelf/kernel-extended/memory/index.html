@@ -1,0 +1,231 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Physical &amp; Virtual Memory - Kernels</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="../">&larr; Back to Contents</a></p>
+    <h1>Physical &amp; Virtual Memory</h1>
+    <hr>
+
+    <p>
+        Kernel memory management bridges raw hardware limits&mdash;such as an 8 GiB
+        DDR5 address space, non-contiguous firmware memory maps, and memory-mapped
+        I/O windows&mdash;with structured abstractions that subsystems and drivers
+        can allocate from safely and predictably.
+    </p>
+
+    <h2>1. Physical Memory &amp; Page Frame Allocation</h2>
+    <p>
+        Physical RAM is divided into fixed-size <strong>page frames</strong>
+        (typically <code>4 KiB</code> on x86_64, alongside <code>2 MiB</code> huge
+        pages and <code>1 GiB</code> gigantic pages for large spans). Because firmware
+        reservations, ACPI tables, and peripheral windows create holes in the physical
+        address space, the physical allocator must build its pool from usable
+        descriptors rather than assuming contiguous RAM from zero to 8 GiB.
+    </p>
+    <ul>
+        <li><strong>Bitmap Allocator:</strong> Tracks one bit per <code>4 KiB</code> frame. For 8 GiB (2,097,152 frames), a flat bitmap takes 262,144 bytes (256 KiB). It is simple and compact, though scanning for contiguous multi-page runs can take linear time without hints or free-page tracking.</li>
+        <li><strong>Buddy Allocator:</strong> Groups free power-of-two page blocks (2<sup>0</sup> to 2<sup>k</sup> pages). Splitting a larger block and coalescing adjacent buddy blocks when freed reduces external fragmentation for DMA buffers and large contiguous allocations.</li>
+        <li><strong>Zones &amp; Watermarks:</strong> Kernels often separate low or DMA-capable physical ranges from general high or normal physical memory and track free-page watermarks (<code>min</code>, <code>low</code>, <code>high</code>) so background reclaim or allocation paths react before memory runs out.</li>
+        <li><strong>Higher-Half Direct Map (HHDM):</strong> Mapping physical frames into a dedicated higher-half virtual window lets C code inspect and update page tables, allocators, and buffers without tearing down or rewriting temporary low mappings.</li>
+    </ul>
+
+    <h2>2. Static Allocation</h2>
+    <p>
+        Static allocation places objects, buffers, and tables at fixed addresses
+        resolved at compile or link time (<code>.data</code>, <code>.bss</code>, or
+        custom linker sections).
+    </p>
+    <ul>
+        <li><strong>Predictability &amp; Zero Fragmentation:</strong> Memory footprint is known before boot, and allocations never fail at runtime or suffer heap fragmentation.</li>
+        <li><strong>Early &amp; Critical Uses:</strong> Early boot stacks, initial page tables, GDT/IDT/TSS tables, per-CPU bootstrap structures, and small early log ring buffers fit static placement well.</li>
+        <li><strong>Trade-offs:</strong> Static memory cannot return to the general pool when unused, and oversized static arrays waste RAM permanently&mdash;especially when multiplied across CPUs or devices.</li>
+    </ul>
+
+    <h2>3. Memory-Mapped I/O (MMIO)</h2>
+    <p>
+        <strong>Memory-Mapped I/O (MMIO)</strong> maps device control registers,
+        command rings, and framebuffers into the physical and virtual address spaces
+        so the CPU reads and writes hardware using normal memory load and store
+        instructions instead of port I/O.
+    </p>
+    <ul>
+        <li><strong>Non-Contiguous Placement:</strong> PCIe BARs, APICs, USB host controllers, and linear framebuffers often sit at high physical addresses or inside gaps outside DDR5 RAM.</li>
+        <li><strong>Cacheability &amp; Ordering:</strong> MMIO registers have side effects&mdash;reading a status register may clear an interrupt, and writing a doorbell kicks hardware. MMIO mappings typically use uncacheable (<code>UC</code>) or write-combining (<code>WC</code>) attributes plus appropriate barriers so writes are neither merged unexpectedly nor served from stale cache lines.</li>
+        <li><strong>Dedicated Virtual Windows:</strong> Map MMIO ranges into a distinct virtual address region with explicit lengths and cache attributes rather than treating them like ordinary RAM.</li>
+    </ul>
+
+    <h2>4. Arena Allocator</h2>
+    <p>
+        An <strong>arena</strong> (also called a <strong>region</strong> or
+        <strong>bump</strong> allocator) carves sub-allocations out of a contiguous
+        backing block by advancing an aligned offset. Individual objects are
+        typically not freed one by one; instead, the entire arena is reset or torn
+        down together when a phase, parse, transaction, or initialization step
+        finishes.
+    </p>
+    <ul>
+        <li><strong>Strengths:</strong> Fast bump-pointer allocation, minimal metadata overhead, strong cache locality for related structures, and zero per-object fragmentation during a workload phase.</li>
+        <li><strong>Limitations:</strong> No per-object free until reset or rewind, and total capacity is bounded by the backing buffer or chunk chain unless expanded.</li>
+    </ul>
+
+    <pre><code>#include &lt;stddef.h&gt;
+#include &lt;stdint.h&gt;
+#include &lt;stdbool.h&gt;
+
+typedef struct {
+    uint8_t *base;      /* Start of backing memory buffer */
+    size_t   capacity;  /* Total byte capacity of the arena */
+    size_t   offset;    /* Current bump allocation offset */
+} arena_t;
+
+static inline size_t align_up_size(size_t val, size_t align) {
+    if (align == 0 || (align &amp; (align - 1)) != 0) {
+        align = sizeof(void *);
+    }
+    size_t mask = align - 1;
+    return (val + mask) &amp; ~mask;
+}
+
+static inline uintptr_t align_up_ptr(uintptr_t ptr, size_t align) {
+    if (align == 0 || (align &amp; (align - 1)) != 0) {
+        align = sizeof(void *);
+    }
+    uintptr_t mask = (uintptr_t)(align - 1);
+    return (ptr + mask) &amp; ~mask;
+}
+
+void arena_init(arena_t *arena, void *backing_mem, size_t capacity) {
+    arena-&gt;base = (uint8_t *)backing_mem;
+    arena-&gt;capacity = (backing_mem != NULL) ? capacity : 0;
+    arena-&gt;offset = 0;
+}
+
+void *arena_alloc(arena_t *arena, size_t size, size_t align) {
+    if (!arena || !arena-&gt;base || size == 0) {
+        return NULL;
+    }
+
+    uintptr_t raw_addr = (uintptr_t)(arena-&gt;base + arena-&gt;offset);
+    uintptr_t aligned_addr = align_up_ptr(raw_addr, align);
+
+    /* Guard against integer overflow */
+    if (aligned_addr &lt; raw_addr || size &gt; (SIZE_MAX - (size_t)(aligned_addr - raw_addr))) {
+        return NULL;
+    }
+
+    size_t new_offset = (size_t)(aligned_addr - (uintptr_t)arena-&gt;base) + size;
+    if (new_offset &gt; arena-&gt;capacity) {
+        return NULL; /* Out of arena space */
+    }
+
+    arena-&gt;offset = new_offset;
+    return (void *)aligned_addr;
+}
+
+void *arena_calloc(arena_t *arena, size_t count, size_t elem_size, size_t align) {
+    if (count != 0 &amp;&amp; elem_size &gt; SIZE_MAX / count) {
+        return NULL;
+    }
+    size_t total = count * elem_size;
+    uint8_t *ptr = (uint8_t *)arena_alloc(arena, total, align);
+    if (!ptr) {
+        return NULL;
+    }
+    for (size_t i = 0; i &lt; total; i++) {
+        ptr[i] = 0;
+    }
+    return (void *)ptr;
+}
+
+size_t arena_mark(const arena_t *arena) {
+    return arena ? arena-&gt;offset : 0;
+}
+
+void arena_rewind(arena_t *arena, size_t mark) {
+    if (arena &amp;&amp; mark &lt;= arena-&gt;offset) {
+        arena-&gt;offset = mark;
+    }
+}
+
+void arena_reset(arena_t *arena) {
+    if (arena) {
+        arena-&gt;offset = 0;
+    }
+}</code></pre>
+
+    <h2>5. Object &amp; Slab Allocators: SLAB, SLUB, and SLOB</h2>
+    <p>
+        Page allocators hand out <code>4 KiB</code> (or larger) pages, which is
+        wasteful when a kernel frequently creates and destroys small structures such
+        as task descriptors, file objects, network buffers, or page-table nodes.
+        Object allocators layer on top of the page allocator to pack small objects
+        into pages and reduce allocation overhead.
+    </p>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Allocator</th>
+                <th>Metadata &amp; Layout</th>
+                <th>Strengths</th>
+                <th>Trade-offs</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>SLAB</strong></td>
+                <td>Per-cache lists of slabs (full, partial, empty) holding pre-initialized objects and explicit slab control headers or freelists.</td>
+                <td>Supports object constructors and destructors, cache-line coloring/alignment tuning, and detailed per-cache accounting.</td>
+                <td>Higher metadata complexity and management overhead across many caches and CPU nodes.</td>
+            </tr>
+            <tr>
+                <td><strong>SLUB</strong></td>
+                <td>Drops separate slab control structures; stores the freelist pointer inside free objects and tracks slab state in page metadata.</td>
+                <td>Lower memory overhead than SLAB, simpler design, and strong multi-core scaling via per-CPU active slabs.</td>
+                <td>Extra debugging checks (poisoning, redzones, sanity tracking) require dedicated debug modes.</td>
+            </tr>
+            <tr>
+                <td><strong>SLOB</strong></td>
+                <td>Uses a simple first-fit or best-fit linked list over small chunks packed inside pages rather than dedicated typed caches.</td>
+                <td>Very small code size and low overhead on constrained or tiny-memory systems.</td>
+                <td>Higher fragmentation and weaker allocation scaling under heavy or varied workloads.</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h2>6. Virtual Memory Space &amp; Additional Concepts</h2>
+    <p>
+        A complete kernel memory architecture connects physical page frames, MMIO
+        windows, and object allocators through several broader virtual memory
+        mechanisms:
+    </p>
+    <ul>
+        <li><strong>Higher-Half Virtual Layout:</strong> Separates kernel code, read-only data, initialized/uninitialized data, the direct physical map (HHDM), dynamic non-contiguous virtual mappings (<code>vmalloc</code>-style), MMIO windows, and per-thread stacks.</li>
+        <li><strong>Guard Pages:</strong> Unmapped pages placed adjacent to kernel stacks or dynamic virtual mappings turn stack overruns or out-of-bounds accesses into an immediate page fault instead of silently corrupting neighboring data.</li>
+        <li><strong>Demand Paging &amp; Copy-on-Write:</strong> Defers backing frame allocation or zeroing until a virtual page is accessed, and shares read-only physical frames until a write triggers a private copy.</li>
+        <li><strong>TLB Shootdowns:</strong> When modifying or unmapping shared mappings across multiple cores, updating page tables alone is insufficient&mdash;stale entries in other cores' Translation Lookaside Buffers must be invalidated across CPUs.</li>
+    </ul>
+
+    <h2>7. Page Cache, Reclaim &amp; Swap</h2>
+    <p>
+        Physical RAM is finite even with 8 GiB of DDR5, so operating systems treat
+        physical page frames as a dynamic cache for file-backed data and anonymous
+        memory rather than pinning every page forever. Two closely related mechanisms
+        govern this balance: the <strong>page cache</strong> for storage-backed pages
+        and <strong>swap</strong> (alongside compressed swap layers) for anonymous or
+        reclaimable pages.
+    </p>
+    <ul>
+        <li><strong>Page Cache:</strong> Caches file blocks and memory-mapped file pages in RAM so repeated reads avoid disk I/O and writes can be batched or flushed asynchronously. In Linux, the page cache is indexed per address space (via XArray) and tracks state flags such as uptodate, dirty, and writeback.</li>
+        <li><strong>Dirty Pages &amp; Writeback:</strong> When a process writes to a file or <code>mmap</code>, modified page-cache pages become <em>dirty</em>. Linux background flusher threads (<code>bdi-wq</code> / <code>pdflush</code> lineage) and sync calls write dirty pages back to block storage (such as a FAT32 volume or NVMe/SATA drive) before clearing the dirty flag and allowing clean reuse.</li>
+        <li><strong>Page Reclaim &amp; LRU Lists:</strong> When free memory drops below watermark thresholds, Linux reclaim (such as <code>kswapd</code> and direct reclaim) scans active and inactive LRU lists to free clean page-cache pages immediately or push dirty/anonymous pages toward backing storage.</li>
+        <li><strong>Swap Space &amp; Swap Cache:</strong> Anonymous pages (heap, stack, private mappings without a file backing) cannot simply be dropped like a clean file page. Linux writes evicted anonymous pages to a swap partition or swap file, tracking them through swap entries and a temporary swap cache so faulted-in pages can be read back.</li>
+        <li><strong>In-Memory Compressed Swap (<code>zram</code> &amp; <code>zswap</code>):</strong> On memory-constrained systems or workloads that want fast paging without disk latency, Linux offers <code>zram</code> (a compressed RAM block device often used as swap) and <code>zswap</code> (a compressed write-back cache in front of a swap device), trading CPU compression cycles for extra effective RAM capacity.</li>
+    </ul>
+</body>
+</html>

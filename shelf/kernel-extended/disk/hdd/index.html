@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Disk, LBA, Sectors &amp; Hard Disks - Kernels</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="../">&larr; Back to Contents</a></p>
+    <h1>Disk, LBA, Sectors &amp; Hard Disks</h1>
+    <hr>
+
+    <p>
+        Hard disk drives (HDDs) and block-addressable storage devices anchor
+        persistent state on a 64-bit x86 system running with 8 GiB of DDR5 RAM,
+        UEFI firmware, minimum USB 2.x host support, a VGA or GOP linear
+        framebuffer, PS/2 keyboard and mouse input, and a 1 GiB FAT32-formatted
+        volume. While solid-state drives and USB flash media store charges in
+        floating-gate or charge-trap NAND cells, mechanical hard disks encode
+        data magnetically across spinning platters using actuators, read/write
+        heads, and spindle motors.
+    </p>
+
+    <p>
+        From a kernel's perspective, abstracting physical drive geometry behind
+        uniform sectors and logical block addresses keeps filesystems and page
+        cache paths portable, but mechanical reality still shapes performance
+        and error handling. Seek latency, rotational delay, zoned recording
+        boundaries, thermal or vibration faults, and write-cache behavior all
+        affect how a kernel schedules block requests and recovers from media
+        errors.
+    </p>
+
+    <h2>1. Sectors, Logical Block Addressing (LBA) &amp; Physical Geometry</h2>
+    <p>
+        Historically, drives exposed raw <strong>CHS (Cylinder-Head-Sector)</strong>
+        coordinates reflecting concentric magnetic tracks (cylinders), read/write
+        surfaces (heads), and angular segments along each track (sectors).
+        Modern disks translate internal physical layout through controller firmware
+        and expose a linear array of numbered <strong>sectors</strong> addressed
+        by <strong>Logical Block Addressing (LBA)</strong> starting at block zero.
+    </p>
+    <ul>
+        <li><strong>512-Byte vs. 4 KiB Sectors (4Kn &amp; 512e):</strong> Legacy disks and FAT/MBR structures standardized on 512-byte sectors, whereas newer drives use 4,096-byte (4 KiB) physical sectors to improve areal density and error-correction efficiency. Drives using <em>512e (512-byte emulation)</em> accept 512-byte logical reads/writes while performing read-modify-write cycles internally on 4 KiB physical sectors if writes are unaligned, whereas <em>4Kn (4 KiB native)</em> exposes 4 KiB logical sectors directly.</li>
+        <li><strong>LBA28 vs. LBA48 &amp; 64-Bit Block Counts:</strong> Legacy ATA LBA28 capped addressable sectors at 2<sup>28</sup> (128 GiB with 512-byte sectors), whereas LBA48 expanded addressing to 2<sup>48</sup> sectors (128 PiB at 512 bytes per sector), and kernel block layers typically represent byte offsets and sector counts using 64-bit unsigned types to avoid truncation across modern capacities.</li>
+        <li><strong>Sector Alignment &amp; Read-Modify-Write Penalties:</strong> Aligning partition starts, filesystem clusters, and I/O transfers to physical sector and erase/stripe boundaries avoids unaligned cross-boundary splits and extra read-modify-write overhead on 512e or RAID/array devices.</li>
+    </ul>
+
+    <h2>2. Hard Disk Mechanics: Platters, Heads, Seeks &amp; Recording</h2>
+    <p>
+        Inside a sealed hard disk enclosure, one or more rigid aluminum or glass
+        <strong>platters</strong> coated with magnetic media spin at fixed
+        rotational speeds (commonly 5,400 RPM, 7,200 RPM, or higher in enterprise
+        drives) while voice-coil actuators position microscopic read/write
+        <strong>heads</strong> flying nanometers above the spinning surface.
+        Unlike random-access DDR5 RAM, moving to an arbitrary sector on a hard
+        disk involves physical motion.
+    </p>
+    <ul>
+        <li><strong>Seek Time &amp; Rotational Latency:</strong> Moving the actuator arm across tracks introduces <em>seek time</em>, and waiting for the target sector to rotate beneath the head introduces <em>rotational latency</em> (on average half a revolution). Because mechanical latency is orders of magnitude slower than CPU instructions or DDR5 accesses, grouping and ordering nearby requests matters far more on HDDs than on RAM.</li>
+        <li><strong>CMR vs. SMR Recording:</strong> Conventional Magnetic Recording (CMR) writes non-overlapping magnetic tracks side by side, whereas Shingled Magnetic Recording (SMR) overlaps adjacent tracks like roof shingles to increase capacity&mdash;requiring drives (or host-managed zones) to rewrite wider bands when updating data in place.</li>
+        <li><strong>Track Density, Zoned Capacities &amp; Shock Sensitivity:</strong> Outer tracks have greater circumference and often hold more sectors per track than inner tracks, and mechanical heads/actuators are sensitive to physical shock, vibration, and thermal expansion.</li>
+    </ul>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Storage Trait</th>
+                <th>Hard Disk Drive (HDD)</th>
+                <th>Solid-State / Flash Drive</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Physical Medium</strong></td>
+                <td>Rotating magnetic platters and moving read/write heads.</td>
+                <td>Non-volatile NAND flash memory cells with no moving parts.</td>
+            </tr>
+            <tr>
+                <td><strong>Random Access Cost</strong></td>
+                <td>High due to mechanical head seeks and platter rotation delay.</td>
+                <td>Low latency without seek/rotation; governed by controller queues and NAND timing.</td>
+            </tr>
+            <tr>
+                <td><strong>Sequential Throughput</strong></td>
+                <td>Strong along contiguous tracks; drops across scattered random seeks.</td>
+                <td>High across parallel channels/dies, subject to thermal or SLC-cache limits.</td>
+            </tr>
+            <tr>
+                <td><strong>Shock &amp; Vibration</strong></td>
+                <td>Vulnerable to mechanical shock and head-crash risk during operation.</td>
+                <td>Highly resistant to physical shock and vibration.</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h2>3. Host Interfaces, Command Queuing &amp; DMA Transfers</h2>
+    <p>
+        A kernel communicates with hard disks over host bus interfaces and
+        controllers&mdash;such as Serial ATA (SATA / AHCI), Serial Attached SCSI
+        (SAS), legacy PATA/IDE on older platforms, or USB-to-SATA bridges over
+        USB 2.x/3.x&mdash;using command blocks and Direct Memory Access (DMA)
+        rather than copying every sector through CPU registers.
+    </p>
+    <ul>
+        <li><strong>AHCI &amp; Native Command Queuing (NCQ):</strong> Advanced Host Controller Interface (AHCI) uses memory-resident command lists, command tables, and Received FIS structures for SATA drives; Native Command Queuing lets the drive accept multiple queued read/write commands and reorder or execute them internally to reduce mechanical head movement.</li>
+        <li><strong>Scatter-Gather DMA:</strong> Block I/O buffers in RAM are often split across non-contiguous physical pages; controllers use scatter-gather tables or physical region descriptors so the drive transfers data directly between disk sectors and scattered RAM pages without intermediate bounce copies.</li>
+        <li><strong>USB Mass Storage Bridges:</strong> When a hard disk sits in a USB enclosure on a USB 2.x baseline, storage commands travel wrapped inside USB bulk transfers, capping sustained throughput at USB 2.x bus limits and adding bridge translation and hot-unplug handling.</li>
+    </ul>
+
+    <h2>4. I/O Scheduling, Write Caches, SMART &amp; Error Recovery</h2>
+    <p>
+        Because hard disk seeks are expensive and drives maintain internal
+        volatile caches and error-recovery logic, kernel block and filesystem
+        layers coordinate request ordering, durability barriers, and fault
+        reporting carefully.
+    </p>
+    <ul>
+        <li><strong>I/O Scheduling &amp; Merging:</strong> Merging adjacent LBA requests and sorting or balancing read/write queues reduces head thrashing on mechanical disks while preventing write storms from starving latency-sensitive foreground reads.</li>
+        <li><strong>Drive Write Cache &amp; Flush/FUA:</strong> Drives often cache writes in onboard DRAM/SRAM before committing them to platters to report fast completion. Filesystems use cache-flush and forced-unit-access (FUA) semantics around critical metadata or sync points so power loss does not silently drop committed state.</li>
+        <li><strong>SMART Telemetry &amp; Bad-Sector Handling:</strong> Self-Monitoring, Analysis, and Reporting Technology (SMART) exposes drive health counters (such as reallocated sectors, pending sectors, temperature, and power-on hours), while controller read/write errors, ECC retries, and command timeouts require disciplined retry limits and clear block-layer error propagation so a failing sector never hangs a kernel thread indefinitely.</li>
+    </ul>
+</body>
+</html>

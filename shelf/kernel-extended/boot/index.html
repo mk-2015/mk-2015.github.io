@@ -1,0 +1,187 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Bootloader Handoff &amp; Early Setup - Kernels</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="../">&larr; Back to Contents</a></p>
+    <h1>Bootloader Handoff &amp; Early Setup</h1>
+    <hr>
+
+    <p>
+        This chapter examines how a 64-bit x86 kernel receives control from UEFI
+        firmware and constructs a dependable early runtime before full memory
+        management, scheduling, or rich device drivers exist. Our baseline target
+        assumes a 64-bit x86 processor (Intel or AMD), 8 GiB of DDR5 memory, a
+        UEFI-compatible platform, minimum USB 2.x host support, a VGA or GOP
+        linear framebuffer display, PS/2 keyboard and mouse interfaces, and a
+        1 GiB FAT32-formatted disk.
+    </p>
+
+    <p>
+        Early kernel setup is a sequence of delicate state transitions rather than
+        a single initialization call. Every step narrows the gap between firmware
+        convenience and kernel authority. While firmware services remain active,
+        boot descriptors, graphics protocols, and legacy controller emulation help
+        stage the image; once those services end, every register, stack pointer,
+        descriptor table, and virtual mapping belongs strictly to the kernel.
+    </p>
+
+    <p>
+        Treating early bring-up as disposable plumbing is one of the fastest ways
+        to introduce subtle boot failures. A stack pointer that is not 16-byte
+        aligned, a stale memory map pointer left inside a firmware allocation, or
+        an unmapped memory-mapped I/O window can cause a triple fault or silent
+        corruption long before a diagnostic console prints its first message.
+    </p>
+
+    <h2>1. FAT32 Volume, UEFI Firmware &amp; Boot Contract</h2>
+    <p>
+        On a UEFI system with a 1 GiB FAT32 volume, firmware reads the partition
+        layout, locates the EFI System Partition filesystem, and loads the boot
+        executable such as <code>\EFI\BOOT\BOOTX64.EFI</code> into memory. Unlike
+        legacy BIOS boot sectors constrained by 512-byte boot records and real-mode
+        segment arithmetic, UEFI loads a 64-bit PE32+ image directly while the
+        processor is already running in 64-bit long mode with paging active.
+    </p>
+
+    <p>
+        Inheriting long mode and paging from firmware does not mean inheriting a
+        final kernel address space. Firmware page tables are built to support boot
+        services and runtime services, not to express higher-half kernel virtual
+        addresses, per-process address spaces, or long-term physical frame
+        tracking. The kernel must inspect what firmware provides, preserve the
+        essential facts, and then build page tables tailored to its own design.
+    </p>
+
+    <p>
+        Before calling <code>ExitBootServices()</code>, the boot path must gather
+        all information that will become inaccessible or reclaimable once boot
+        services terminate. This includes loading the kernel image and any
+        accompanying boot modules from the FAT32 volume, capturing display
+        framebuffer properties, and obtaining the UEFI memory map along with its
+        descriptor size, total byte length, and map key.
+    </p>
+
+    <p>
+        Calling <code>ExitBootServices()</code> can require a retry loop if the
+        memory map changes between querying the map and invoking the exit call.
+        Once <code>ExitBootServices()</code> succeeds, boot-services code and
+        boot-services data regions are no longer tied to active firmware services,
+        and their memory can eventually be folded into the kernel's usable physical
+        page pool after all boot metadata has been safely copied or recorded.
+    </p>
+
+    <h2>2. 8 GiB DDR5 Memory Map &amp; Address Space Holes</h2>
+    <p>
+        An assumption of 8 GiB of DDR5 memory establishes a substantial physical
+        RAM budget, but physical address layout on x86_64 is rarely a single
+        unbroken range starting at address zero. Legacy regions below 1 MiB,
+        firmware-reserved ranges, ACPI reclaim and NVS regions, and PCIe or APIC
+        memory-mapped I/O windows carve holes and non-contiguous spans across the
+        physical address space.
+    </p>
+
+    <p>
+        Parsing each UEFI memory descriptor accurately prevents the early kernel
+        from mistaking reserved firmware memory or MMIO registers for free RAM.
+        Each descriptor specifies a memory type, a physical start address, a
+        page count in 4 KiB pages, and memory attributes. Conventional memory is
+        immediately usable for kernel allocations after boot services exit, while
+        boot-services regions become reclaimable once handoff data is preserved.
+    </p>
+
+    <p>
+        Even with 8 GiB of RAM, early page table construction benefits from
+        clarity and simplicity. Mapping physical memory into a higher-half direct
+        map window allows C code to read and write physical frames and hardware
+        structures using canonical high virtual addresses without constantly
+        rebuilding temporary low mappings. Using 2 MiB large pages for bulk RAM
+        mappings reduces early page table memory overhead while keeping address
+        translation fast.
+    </p>
+
+    <p>
+        Memory-mapped I/O regions require careful cache attribute handling.
+        Writing to device registers or framebuffers through a mapping that permits
+        unwanted caching or speculative reads can cause stale values or out-of-order
+        bus transactions. Marking MMIO mappings as non-cached or configuring page
+        attributes deliberately keeps hardware accesses predictable.
+    </p>
+
+    <h2>3. Assembly Entry, Stack Alignment &amp; BSS Zeroing</h2>
+    <p>
+        When control transfers to the kernel assembly entry point, interrupts
+        should be disabled immediately so asynchronous hardware interrupts cannot
+        arrive before stack pointers, descriptor tables, and interrupt handlers are
+        ready. Clearing the direction flag ensures string instructions behave
+        predictably, and saving any incoming boot-info pointer into a non-volatile
+        register protects it across early setup routines.
+    </p>
+
+    <p>
+        A dedicated early kernel stack must be established before calling C code.
+        The x86_64 System V ABI requires the stack pointer to be 16-byte aligned
+        prior to a <code>call</code> instruction so callee prologue math and
+        aligned register saves do not fault. Starting with a clean, known stack
+        region also avoids dependence on whatever transient stack firmware set up
+        during boot.
+    </p>
+
+    <p>
+        Static and global variables without explicit initializers belong in the
+        <code>.bss</code> section and are expected by the C language model to start
+        at zero. Because boot loaders and raw binary or ELF loaders vary in how
+        they prepare uninitialized segments, zeroing the range between the linker
+        symbols marking the start and end of <code>.bss</code> in assembly guarantees
+        clean state before any C function runs.
+    </p>
+
+    <p>
+        If the top-level C entry routine ever returns, execution must not fall
+        through into uninitialized bytes or adjacent data. Placing a halt loop
+        with interrupts disabled at the end of the assembly entry path keeps the
+        CPU safely parked in a deterministic state instead of wandering into
+        undefined instructions.
+    </p>
+
+    <h2>4. GDT, IDT, Console Output &amp; Legacy/USB Input</h2>
+    <p>
+        Once in C, the kernel should install its own Global Descriptor Table (GDT)
+        and Interrupt Descriptor Table (IDT) rather than trusting firmware
+        descriptors indefinitely. A clean 64-bit code segment and data segment in
+        the GDT establish known segment selectors and privilege levels, while a
+        populated IDT with safe default stub handlers ensures unexpected faults
+        or spurious interrupts do not jump into stale firmware code.
+    </p>
+
+    <p>
+        Early console output is indispensable during bring-up. Whether writing
+        characters to a VGA text buffer or drawing pixels/glyphs into a UEFI GOP
+        linear framebuffer, having an early output path lets you trace where
+        initialization reaches and surface fatal errors immediately when serial
+        ports or full terminal drivers are not yet available.
+    </p>
+
+    <p>
+        Input bring-up on a system with PS/2 keyboard and mouse support alongside
+        minimum USB 2.x support involves an important hardware nuance. The
+        traditional i8042 PS/2 controller uses ports <code>0x60</code> and
+        <code>0x64</code>, but modern and UEFI-class motherboards often route
+        keyboards and mice through USB controllers using firmware legacy emulation
+        until an OS driver takes ownership of the host controller.
+    </p>
+
+    <p>
+        Planning for both PS/2 controller initialization and USB 2.x controller
+        handoff early avoids deadlocks and missed input events later. Once early
+        memory descriptors are parsed, page tables and descriptor tables are
+        active, and basic display and input paths are established, the kernel is
+        ready to initialize its physical frame allocator, virtual memory manager,
+        interrupt routing, and higher-level subsystems.
+    </p>
+</body>
+</html>

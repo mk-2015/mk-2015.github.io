@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>CD-ROM, Sectors &amp; ISO 9660 - Kernels</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="../">&larr; Back to Contents</a></p>
+    <h1>CD-ROM, Sectors &amp; ISO 9660</h1>
+    <hr>
+
+    <p>
+        Optical disc drives&mdash;spanning CD-ROM, CD-R/RW, DVD, and Blu-ray
+        media&mdash;introduce block-storage assumptions that differ markedly from
+        magnetic hard disks, NVMe flash drives, and FAT32 volumes. On a 64-bit
+        x86 system with 8 GiB of DDR5 RAM, UEFI firmware, minimum USB 2.x
+        support, a VGA or GOP linear framebuffer, PS/2 keyboard and mouse input,
+        and a 1 GiB FAT32 disk, optical drives commonly appear via ATAPI/SATA
+        packet commands, SCSI/MMC command sets, or external USB 2.x optical
+        enclosures.
+    </p>
+
+    <p>
+        From a kernel standpoint, optical media is traditionally read-only or
+        append-only rather than freely overwritable sector-by-sector, uses a
+        larger native sector size than classic 512-byte disks, and encodes
+        hierarchical directories and boot records using standardized optical
+        layouts such as <strong>ISO 9660</strong> (with Rock Ridge, Joliet, or
+        El Torito extensions) and <strong>UDF</strong>. Handling media trays,
+        disc changes, read retries, and mixed data/audio sessions cleanly keeps
+        optical support safe and predictable.
+    </p>
+
+    <h2>1. Optical Sectors, 2,048-Byte Blocks &amp; Packet Commands</h2>
+    <p>
+        Whereas classic hard disks and FAT structures standardized around
+        <strong>512-byte</strong> logical sectors, CD-ROM data tracks use a
+        <strong>2,048-byte</strong> user data block per sector (within a larger
+        raw frame structure that includes synchronization, headers, and
+        error-correction/error-detection fields such as CIRC and EDC/ECC).
+        A kernel block or optical driver must align transfers, offsets, and
+        page-cache mappings to 2,048-byte logical blocks rather than assuming
+        512-byte blocks everywhere.
+    </p>
+    <ul>
+        <li><strong>ATAPI / MMC &amp; SCSI Command Sets:</strong> Optical drives attached over PATA/SATA (via ATAPI packet commands) or USB mass-storage bridges speak SCSI-family / Multimedia Command (MMC) read, capacity, and tray/status commands rather than raw ATA sector reads alone.</li>
+        <li><strong>Read-Only &amp; Session Semantics:</strong> Pressed CD-ROMs and finalized discs are read-only at the block layer; multi-session or recordable media can have tracks, sessions, and lead-in/lead-out boundaries that affect where valid data blocks begin and end.</li>
+        <li><strong>USB 2.x Optical Enclosures:</strong> External optical drives over USB 2.x route MMC/SCSI command blocks and 2,048-byte data payloads over bulk transfers, requiring DMA-safe buffers, command timeouts, and clean handling when a disc is ejected or a cable is pulled.</li>
+    </ul>
+
+    <h2>2. ISO 9660 Layout, Extensions &amp; El Torito Booting</h2>
+    <p>
+        <strong>ISO 9660</strong> (ECMA-119) is the foundational filesystem layout
+        for CD-ROM and optical distribution media. Rather than using a
+        per-cluster File Allocation Table like FAT12/16/32, ISO 9660 locates
+        file extents directly through contiguous logical block numbers and byte
+        lengths stored in <strong>Directory Records</strong>, starting from a
+        <strong>Primary Volume Descriptor</strong> located beginning at logical
+        sector 16 (byte offset <code>32,768</code>).
+    </p>
+    <ul>
+        <li><strong>System Area &amp; Volume Descriptors:</strong> Sectors 0&ndash;15 form a system area (often unused or holding legacy/hybrid boot structures), followed by volume descriptors starting at sector 16 that point to the root directory record and path tables.</li>
+        <li><strong>Base ISO 9660 Limits &amp; Extensions:</strong> Base ISO 9660 enforces strict naming and depth rules (such as uppercase identifiers, version numbers like <code>;1</code>, and directory nesting limits). Real-world discs commonly add <strong>Rock Ridge</strong> (POSIX-style permissions, symlinks, mixed-case names, and deeper paths), <strong>Joliet</strong> (UCS-2 / UTF-16 filenames), or <strong>UDF</strong> (Universal Disk Format) bridge structures for larger files and modern OS compatibility.</li>
+        <li><strong>El Torito Bootable CDs:</strong> The <em>El Torito</em> specification places a boot catalog inside an ISO image so firmware can locate a boot image&mdash;either emulating a floppy or hard disk image or providing a non-emulated boot entry (widely used for UEFI boot images on optical/hybrid media).</li>
+    </ul>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Aspect</th>
+                <th>ISO 9660 (Base)</th>
+                <th>Rock Ridge / Joliet</th>
+                <th>UDF</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Primary Role</strong></td>
+                <td>Standard portable CD-ROM directory and extent layout.</td>
+                <td>Extends ISO 9660 with POSIX metadata or UCS-2 filenames.</td>
+                <td>Modern optical/disc filesystem supporting large files and flexible metadata.</td>
+            </tr>
+            <tr>
+                <td><strong>File Location</strong></td>
+                <td>Start LBA and extent length in directory records.</td>
+                <td>Uses ISO 9660 extents with System Use Sharing Protocol (SUSP) entries.</td>
+                <td>Allocation descriptors / extents in UDF structures.</td>
+            </tr>
+            <tr>
+                <td><strong>Typical Use</strong></td>
+                <td>Universal baseline boot/install media and archival discs.</td>
+                <td>Unix/Linux or Windows interoperability on optical discs.</td>
+                <td>DVDs, Blu-ray discs, packet writing, and large media images.</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h2>3. Tray State, Media Change &amp; Error Handling</h2>
+    <p>
+        Optical drives differ from fixed internal storage because the physical
+        medium is removable and can be swapped while the machine runs. If a
+        kernel caches directory trees, volume descriptors, or data blocks from
+        one disc and the user opens the tray and inserts another, stale cached
+        blocks would misrepresent the new disc.
+    </p>
+    <ul>
+        <li><strong>Media-Changed Detection &amp; Cache Invalidation:</strong> Polling or event status from the drive indicating a tray open, medium removal, or unit-attention media change must invalidate cached superblocks/volume descriptors, directory entries, and block buffers before subsequent reads proceed.</li>
+        <li><strong>Read Retries, Scratches &amp; Spin-Up Latency:</strong> Optical discs can suffer spin-up delays, seek latency, or marginal sectors from smudges or scratches; drivers should enforce bounded retries and return clean I/O errors rather than hanging kernel threads indefinitely.</li>
+        <li><strong>Write Protection &amp; Eject Locking:</strong> Read-only media must reject write requests cleanly with an appropriate error code, and tray lock/unlock or eject controls must coordinate with mounted filesystems so an active mount is not silently pulled out from under open handles.</li>
+    </ul>
+</body>
+</html>

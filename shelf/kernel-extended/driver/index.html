@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Drivers, Modules &amp; Driver APIs - Kernels</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="../">&larr; Back to Contents</a></p>
+    <h1>Drivers, Modules &amp; Driver APIs</h1>
+    <hr>
+
+    <p>
+        A kernel without device drivers knows how to manage memory, schedule
+        threads, and handle interrupts, yet remains blind to real hardware.
+        On a 64-bit x86 system with 8 GiB of DDR5 memory, UEFI firmware,
+        minimum USB 2.x support, a VGA or GOP framebuffer display, PS/2
+        keyboard and mouse ports, and a 1 GiB FAT32-formatted disk, drivers
+        translate abstract kernel and user-space operations into concrete
+        hardware bus cycles, register reads and writes, DMA transfers, and
+        interrupt acknowledgments.
+    </p>
+
+    <p>
+        Because drivers execute inside the kernel's privilege domain, a single
+        bug&mdash;such as a wild pointer dereference, an unaligned DMA transfer,
+        a deadlock across lock orders, or a sleep inside an atomic context&mdash;can
+        corrupt memory across the entire system or trigger a fatal kernel fault.
+        Well-structured driver architecture isolates hardware-specific logic
+        behind clean bus models, lifecycle hooks, and internal driver APIs so
+        individual devices can be added, upgraded, or removed without rewriting
+        core kernel subsystems.
+    </p>
+
+    <h2>1. Built-In Drivers vs. Loadable Kernel Modules</h2>
+    <p>
+        Kernels generally support two ways of packaging driver and subsystem
+        code: <strong>built-in</strong> code linked directly into the base
+        kernel image at build time, and <strong>loadable kernel modules</strong>
+        (often ELF objects or shared module images) that can be loaded dynamically
+        at runtime and unloaded when no longer in use.
+    </p>
+
+    <p>
+        Built-in drivers are always present in memory from early initialization
+        onward. That makes them ideal for components required before storage or
+        module loading is available&mdash;such as early console output, core
+        memory and interrupt setup, or the storage and filesystem drivers
+        needed to mount the root volume or read module files from a 1 GiB FAT32
+        partition.
+    </p>
+
+    <p>
+        Loadable modules keep the base kernel image smaller and allow systems to
+        load hardware support on demand as buses like PCIe or USB discover
+        devices. However, dynamic loading and unloading introduce strict
+        constraints around symbol resolution, ABI compatibility, reference
+        counting, and safe teardown so a module is never removed while active
+        threads, timers, open device nodes, or DMA rings still reference its
+        code or data.
+    </p>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Aspect</th>
+                <th>Built-In Kernel Code</th>
+                <th>Loadable Kernel Modules</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Availability</strong></td>
+                <td>Resident from initial kernel boot; always available without external files.</td>
+                <td>Loaded on demand after a loader or filesystem path can supply the module image.</td>
+            </tr>
+            <tr>
+                <td><strong>Memory Footprint</strong></td>
+                <td>Consumes kernel memory even when matching hardware is absent.</td>
+                <td>Uses memory only while loaded (though init-only sections can be freed after setup).</td>
+            </tr>
+            <tr>
+                <td><strong>Lifecycle &amp; Teardown</strong></td>
+                <td>Persists for the lifetime of the running kernel.</td>
+                <td>Requires explicit probe/init, bind/unbind, reference tracking, and clean exit/unload.</td>
+            </tr>
+            <tr>
+                <td><strong>Maintenance &amp; Iteration</strong></td>
+                <td>Requires rebuilding and rebooting the kernel image for changes.</td>
+                <td>Allows targeted updates or testing in modular environments when ABI/version checks match.</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h2>2. Bus Discovery, Device Matching &amp; Driver Lifecycle</h2>
+    <p>
+        Modern hardware is rarely wired to fixed addresses by convention alone.
+        Instead, buses enumerate attached hardware, expose identification metadata,
+        and pair discovered devices with compatible drivers through a structured
+        probe and binding model.
+    </p>
+
+    <ul>
+        <li><strong>Bus Enumeration:</strong> PCIe walks buses, devices, and functions to read vendor IDs, device IDs, class codes, and Base Address Registers (BARs); USB enumerates hubs and ports to read device, interface, and endpoint descriptors; platform or firmware/ACPI tables describe non-enumerable or integrated blocks such as legacy ports, timers, or controllers.</li>
+        <li><strong>Matching &amp; Binding:</strong> The driver core compares device identifiers (vendor/device IDs, class/subclass/protocol tuples, ACPI/device IDs, or bus-specific match tables) against registered drivers and binds a matching driver to the device instance.</li>
+        <li><strong>Probe &amp; Initialization:</strong> During probe, the driver claims I/O ports or MMIO windows, configures DMA masks and addressing limits, allocates queues or ring buffers, registers interrupt handlers, and exposes character, block, network, input, or graphics interfaces to the rest of the kernel.</li>
+        <li><strong>Remove, Quiesce &amp; Hotplug:</strong> When a USB device is unplugged, a driver is unbound, or the system suspends or shuts down, the driver must stop submitting new I/O, drain or abort in-flight requests, mask interrupts, release DMA buffers and mapped regions, and drop references cleanly.</li>
+    </ul>
+
+    <h2>3. Driver APIs: Memory, DMA, I/O &amp; Synchronization</h2>
+    <p>
+        Rather than letting every driver manipulate raw page tables, interrupt
+        controllers, or bus registers ad hoc, a kernel provides internal
+        <strong>driver APIs</strong> that enforce safety invariants and hide
+        architecture or bus details behind uniform primitives.
+    </p>
+
+    <ul>
+        <li><strong>Memory &amp; MMIO Mapping APIs:</strong> Drivers allocate small typed objects from slab/object caches, allocate page-backed buffers for larger structures, and map PCIe BARs or controller registers into kernel virtual space with explicit cache attributes (such as uncacheable for control registers or write-combining for framebuffers).</li>
+        <li><strong>DMA &amp; Bus Address APIs:</strong> Because devices often see physical or IOMMU-translated bus addresses rather than kernel virtual addresses&mdash;and may have addressing width limits&mdash;DMA APIs translate buffers into device-visible addresses, handle cache synchronization or bounce buffers when needed, and track active transfers until completion.</li>
+        <li><strong>Interrupt &amp; Deferred Work APIs:</strong> Drivers register interrupt handlers with appropriate flags and context rules, acknowledge device status cleanly, and schedule deferred work (such as bottom-half queues or worker threads) for tasks that take time or need blocking primitives.</li>
+        <li><strong>Synchronization &amp; Locking APIs:</strong> Spinlocks protect short atomic critical sections (including paths shared with interrupt handlers, where interrupts must be disabled locally to avoid deadlock), while mutexes, semaphores, and wait queues coordinate sleeping threads in process/task context.</li>
+    </ul>
+
+    <h2>4. Character, Block &amp; Subsystem Interfaces</h2>
+    <p>
+        Once a driver initializes a device, it connects that hardware into one
+        or more kernel device classes or subsystems so user space and higher
+        kernel layers interact through consistent abstractions rather than custom
+        one-off interfaces.
+    </p>
+
+    <ul>
+        <li><strong>Character Devices:</strong> Expose byte-stream or record-oriented operations (open, read, write, control/ioctl, poll/select, release) without block-sector caching&mdash;well suited for serial/TTY ports, PS/2 or input streams, control interfaces, and diagnostic nodes.</li>
+        <li><strong>Block Devices:</strong> Expose addressable sectors or blocks for random-access storage (such as a 1 GiB FAT32 disk or USB mass-storage drive), integrating with request queues, I/O schedulers, page caching, and filesystem drivers.</li>
+        <li><strong>Specialized Subsystems (Input, Display/Graphics, USB, Network):</strong> Richer subsystems add domain-specific abstractions&mdash;such as normalized key and pointer events for PS/2 and USB HID devices, modesetting and buffer management for VGA/GOP and graphics cards, or transfer scheduling for USB host controllers.</li>
+    </ul>
+
+    <h2>5. Module Loading, Symbol Export &amp; ABI Stability</h2>
+    <p>
+        Supporting loadable kernel modules requires strict rules around how
+        modules link against the core kernel and against one another. A module
+        cannot freely call every internal function in the kernel unless that
+        symbol is explicitly exported for module use, and calling a symbol with
+        a mismatched structure layout or changed signature can cause subtle
+        corruption.
+    </p>
+
+    <ul>
+        <li><strong>Exported Symbols &amp; Dependency Graphs:</strong> Kernels maintain explicit symbol tables (often distinguishing general exports from restricted or subsystem-internal exports) and resolve module dependencies so required base or bus modules load before dependent device drivers.</li>
+        <li><strong>Version &amp; Layout Verification:</strong> Module loaders typically check kernel release/version strings, build configuration flags, or symbol/structure checksums so a module built against incompatible kernel headers or data structures is rejected rather than silently misinterpreting fields.</li>
+        <li><strong>Reference Counting &amp; Unload Safety:</strong> Before unloading a module, the kernel verifies that its use count is zero&mdash;meaning no open device handles, active timers, pending bottom halves, mounted filesystems, or bound devices still point into its code or data segments.</li>
+    </ul>
+
+    <h2>6. Failure Modes, Debugging &amp; Defensive Driver Design</h2>
+    <p>
+        Most real-world kernel instability comes from edge cases in device
+        drivers rather than flaws in core arithmetic or basic loops. Hardware
+        returns unexpected status bits, buses reset mid-transfer, interrupts
+        arrive before initialization finishes or right as teardown begins, and
+        untrusted or malformed inputs arrive through user-space interfaces.
+    </p>
+
+    <ul>
+        <li><strong>Context &amp; Locking Discipline:</strong> Never sleep or acquire a sleeping mutex inside an interrupt handler or while holding a spinlock, enforce consistent lock acquisition ordering to prevent AB-BA deadlocks, and keep critical sections brief.</li>
+        <li><strong>Error Paths &amp; Resource Cleanup:</strong> Every allocation, mapping, IRQ registration, or timer scheduled during probe must have a matching unwind path on failure and a clean release path on teardown so failed probes or repeated hotplug cycles do not leak memory or leave dangling handlers.</li>
+        <li><strong>Defensive Bounds &amp; Timeouts:</strong> Validate lengths, offsets, and indices coming from user space or external devices; bound hardware polling loops with timeouts so a wedged or missing device cannot hang the CPU forever; and surface clear diagnostic logs when recovery or reset occurs.</li>
+    </ul>
+</body>
+</html>

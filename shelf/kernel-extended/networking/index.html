@@ -1,0 +1,438 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Networking, IP/TCP, UDP, &amp; Network Cards - Kernels</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="../">&larr; Back to Contents</a></p>
+    <h1>Networking, IP/TCP, UDP, &amp; Network Cards</h1>
+    <hr>
+
+    <p>
+        Networking turns a standalone 64-bit x86 machine&mdash;equipped with
+        8 GiB of DDR5 memory, UEFI firmware, minimum USB 2.x host support, a
+        VGA or GOP linear framebuffer display, PS/2 keyboard and mouse ports,
+        and a 1 GiB FAT32-formatted disk&mdash;into a communicating node on a
+        local link or wide-area network. Unlike local storage or console I/O
+        where a single device serves a predictable local request, network I/O
+        exposes the kernel to untrusted external packets arriving asynchronously
+        at line rate, bursty traffic spikes, dropped or duplicated frames, and
+        strict timing and memory budgets.
+    </p>
+
+    <p>
+        Inside a kernel, networking spans three tightly coupled layers: the
+        <strong>Network Interface Card (NIC)</strong> or bus-attached adapter
+        that moves raw frames over physical media using DMA rings and interrupts;
+        the <strong>link, network, and transport protocol stack</strong> (such as
+        Ethernet, ARP/NDP, IPv4/IPv6, ICMP/ICMPv6, TCP, and UDP) that parses,
+        routes, segments, reassembles, and multiplexes traffic; and the
+        <strong>socket and buffer subsystem</strong> that bridges packet buffers
+        with user-space threads, polling mechanisms, and zero-copy or paged memory
+        paths.
+    </p>
+
+    <p>
+        A well-engineered kernel network stack balances throughput, latency,
+        fairness, and memory safety under adversarial conditions. If a burst of
+        incoming packets exhausts receive descriptors or overflows socket queues,
+        the kernel should drop packets cleanly and back off gracefully rather than
+        exhausting kernel memory, deadlocking interrupt handlers, or copying
+        every byte unnecessarily across CPU caches.
+    </p>
+
+    <h2>1. Network Interface Cards (NICs), Buses &amp; Hardware Offloads</h2>
+    <p>
+        A <strong>Network Interface Card (NIC)</strong> connects the host to
+        physical or virtual link media (such as twisted-pair Ethernet, optical
+        SFP/SFP+, or USB-attached Ethernet/network interfaces) and bridges bus
+        transactions with link-layer framing. On a 64-bit x86 workstation or
+        server, dedicated NICs typically attach over PCI Express (PCIe) and
+        expose control registers, transmit/receive ring pointers, and MSI/MSI-X
+        interrupt controls through Base Address Registers (BARs) mapped into
+        kernel virtual space as non-cached MMIO.
+    </p>
+
+    <p>
+        When minimum USB 2.x support is present on a platform without a
+        built-in PCIe NIC&mdash;or when an external network adapter is plugged
+        in&mdash;a USB network interface driver (such as CDC Ethernet, RNDIS, or
+        vendor-specific bulk/interrupt USB-to-Ethernet bridges) encapsulates
+        Ethernet frames inside USB transfers. That introduces USB bus scheduling,
+        frame/microframe latency, and host-controller DMA rules beneath the
+        link layer while still presenting a standard network interface abstraction
+        to the upper protocol stack.
+    </p>
+
+    <p>
+        Modern NICs perform substantial packet processing in hardware so CPU
+        cores are not consumed moving bytes or computing checksums for every
+        frame. Hardware offloads include receive and transmit checksum offloading
+        (IPv4, TCP, UDP), TCP Segmentation Offload (TSO) / Generic Segmentation
+        Offload (GSO) where the stack hands a large logical segment to the NIC or
+        driver to split into MSS-sized frames, Large Receive Offload (LRO) /
+        Generic Receive Offload (GRO) for coalescing incoming packets, Receive
+        Side Scaling (RSS) to hash flows across multiple RX queues and CPU cores,
+        and VLAN/filter tables.
+    </p>
+
+    <p>
+        Despite these offloads, the kernel driver remains responsible for link
+        state detection (carrier up/down, link speed, duplex, auto-negotiation,
+        and pause frames), MAC address programming, multicast/promiscuous
+        filtering, ring buffer lifecycle, interrupt moderation, and error
+        recovery when a hardware queue stalls or a cable is unplugged.
+    </p>
+
+    <ul>
+        <li><strong>Descriptor Rings &amp; DMA Buffers:</strong> Transmit (TX) and receive (RX) rings hold hardware descriptors pointing to DMA-mapped packet buffers in RAM; the driver posts empty RX buffers for incoming frames, queues filled TX buffers for outbound frames, and advances tail/head pointers via MMIO registers.</li>
+        <li><strong>Interrupts, NAPI / Polling &amp; Coalescing:</strong> High packet rates can overwhelm a pure per-packet interrupt design with interrupt livelock; kernels combine interrupt mitigation/coalescing with polled/batched packet draining (such as NAPI-style budget polling) so multiple packets are processed per wake-up.</li>
+        <li><strong>Receive Side Scaling (RSS):</strong> Hashes packet header tuples (such as source/destination IP and port) to steer independent flows onto distinct RX ring/queue pairs and CPU cores, improving cache locality and parallel scaling while keeping packets within a flow ordered.</li>
+        <li><strong>IOMMU &amp; DMA Safety:</strong> Every packet buffer and descriptor ring accessed by a NIC must use valid DMA/bus addresses and respect IOMMU mappings and addressing masks so malicious or malformed packets cannot trick a device into overwriting arbitrary kernel memory.</li>
+    </ul>
+
+    <h2>2. Link Layer, Ethernet Framing &amp; Address Resolution</h2>
+    <p>
+        Above the physical signaling layer sits the <strong>data-link layer</strong>,
+        most commonly <strong>Ethernet (IEEE 802.3)</strong> on wired local
+        networks. Each Ethernet frame carries destination and source 48-bit
+        <strong>MAC addresses</strong>, an optional 802.1Q VLAN tag (TPID and
+        TCI fields), a two-byte <strong>EtherType</strong> field identifying the
+        encapsulated upper-layer protocol (such as IPv4, IPv6, or ARP), the
+        payload (typically 46 to 1500 bytes for standard MTU, or larger with
+        jumbo frames where supported), and a Frame Check Sequence (FCS / CRC-32)
+        verified by hardware or software to discard corrupted frames.
+    </p>
+
+    <p>
+        Because Ethernet switches and broadcast domains forward frames using
+        48-bit MAC addresses while network-layer routing uses logical IP
+        addresses, a host on an IPv4 local subnet must resolve a target IPv4
+        address to a destination MAC address before transmitting a link-layer
+        frame. The <strong>Address Resolution Protocol (ARP)</strong> accomplishes
+        this via ARP request broadcasts and ARP reply unicasts, caching resolved
+        IP-to-MAC mappings in an ARP table with aging timers, stale-entry
+        revalidation, and duplicate-address or gratuitous-ARP handling.
+    </p>
+
+    <p>
+        In IPv6 networks, ARP is replaced by <strong>Neighbor Discovery
+        Protocol (NDP)</strong> built atop ICMPv6 (Neighbor Solicitation and
+        Neighbor Advertisement messages), which combines address resolution,
+        neighbor unreachability detection, router discovery, and stateless
+        address autoconfiguration checks. Both ARP and NDP require careful
+        rate-limiting and cache bounds so spoofed or flooded announcements cannot
+        poison caches trivially or exhaust neighbor tables.
+    </p>
+
+    <p>
+        If a destination IP address lies outside the local subnet prefix, the
+        host does not ARP for the final destination directly; instead, it looks
+        up a matching route in the routing table and resolves the MAC address of
+        the <strong>next-hop gateway</strong> on the local link, encapsulating
+        the unchanged end-to-end IP packet inside an Ethernet frame addressed to
+        that gateway.
+    </p>
+
+    <h2>3. Internet Protocol (IPv4, IPv6), Routing &amp; ICMP</h2>
+    <p>
+        The network layer&mdash;centered on <strong>IPv4</strong> and
+        <strong>IPv6</strong>&mdash;provides best-effort, connectionless packet
+        delivery across interconnected networks. Each IP packet carries source
+        and destination IP addresses, hop-limit or time-to-live (TTL) counters,
+        protocol/next-header identifiers, and header metadata used for routing,
+        fragmentation/reassembly, and diagnostics.
+    </p>
+
+    <p>
+        When a packet arrives at the kernel's network stack, the IP layer checks
+        header validity (version, header length, checksum in IPv4, remaining
+        TTL/hop limit), determines whether the destination address is local to
+        this host or requires forwarding (when packet forwarding is enabled),
+        and consults the <strong>routing table</strong> (typically via longest-prefix
+        match) to select the outgoing interface, next hop, and source address.
+    </p>
+
+    <p>
+        If a packet exceeds the outgoing interface's <strong>Maximum
+        Transmission Unit (MTU)</strong>, IPv4 may fragment the datagram into
+        smaller fragments (unless the Don't Fragment flag is set) that the
+        receiver reassembles using identification, offset, and more-fragments
+        fields, whereas IPv6 relies on source-side Path MTU Discovery (PMTUD)
+        using ICMPv6 Packet Too Big messages rather than router fragmentation.
+        Fragment reassembly requires strict per-peer/global memory limits and
+        timeouts to defend against overlapping-fragment and incomplete-fragment
+        resource exhaustion attacks.
+    </p>
+
+    <p>
+        <strong>ICMP</strong> (for IPv4) and <strong>ICMPv6</strong> (for IPv6)
+        supply essential control, diagnostic, and error feedback&mdash;such as
+        echo request/reply (ping), destination unreachable, time exceeded
+        (expired TTL/hop limit), parameter problem, and path-MTU notifications.
+        Integrating ICMP error messages with active transport sockets (for
+        example, propagating unreachable or MTU-too-small signals to TCP/UDP
+        flows) lets connections adapt or fail fast rather than hanging silently.
+    </p>
+
+    <ul>
+        <li><strong>TTL / Hop Limit Enforcement:</strong> Decrementing TTL/hop limit on forwarded packets and dropping expired packets with a time-exceeded notice prevents infinite routing loops.</li>
+        <li><strong>Routing &amp; Policy Selection:</strong> Longest-prefix routing tables, loopback/local address classification, and source-address selection govern how outbound packets enter interfaces and how locally addressed traffic loops back cleanly.</li>
+        <li><strong>Fragmentation &amp; Reassembly Defense:</strong> Bound reassembly queues, enforce fragment overlap rules, and expire incomplete datagrams promptly so fragmented floods cannot pin large amounts of memory.</li>
+    </ul>
+
+    <h2>4. Transmission Control Protocol (TCP)</h2>
+    <p>
+        <strong>TCP</strong> provides a reliable, ordered, byte-stream transport
+        service over an unreliable, packet-based IP layer. Rather than exposing
+        individual IP datagrams as discrete messages, TCP presents a continuous
+        stream of bytes in each direction, using 32-bit sequence numbers,
+        acknowledgment numbers, flags (<code>SYN</code>, <code>ACK</code>,
+        <code>FIN</code>, <code>RST</code>, <code>PSH</code>, <code>URG</code>),
+        window sizes, and options (such as window scale, maximum segment size,
+        and selective acknowledgments, <code>SACK</code>).
+    </p>
+
+    <p>
+        Establishing and closing a TCP connection follows explicit state
+        machines: a three-way handshake (<code>SYN</code>, <code>SYN-ACK</code>,
+        <code>ACK</code>) synchronizes initial sequence numbers and negotiates
+        options, while orderly teardown uses <code>FIN</code> exchanges across
+        states including <code>ESTABLISHED</code>, <code>FIN_WAIT_1</code>,
+        <code>FIN_WAIT_2</code>, <code>CLOSE_WAIT</code>, <code>LAST_ACK</code>,
+        and <code>TIME_WAIT</code> (which holds state for <code>2*MSL</code> to
+        prevent stray delayed segments from a closed connection from corrupting a
+        new connection on the same 4-tuple). Under heavy connection-open bursts,
+        SYN queue backlog management and SYN-cookie protection prevent half-open
+        connection floods from exhausting socket memory.
+    </p>
+
+    <p>
+        Reliability and throughput in TCP rest on three tightly coupled
+        mechanisms:
+    </p>
+
+    <ul>
+        <li><strong>Retransmission &amp; Round-Trip Estimation:</strong> The sender tracks unacknowledged bytes in a retransmission queue, samples round-trip time (RTT) and RTT variance to compute a dynamic Retransmission Timeout (RTO), and retransmits lost segments when timers expire or duplicate ACKs / SACK blocks indicate gaps.</li>
+        <li><strong>Flow Control (Receive Window):</strong> The receiver advertises how much free buffer space it can accept so a fast sender does not overrun the receiver's socket buffer; zero-window probes keep progress alive when the window temporarily closes.</li>
+        <li><strong>Congestion Control:</strong> The sender maintains a congestion window (<code>cwnd</code>) and slow-start threshold (<code>ssthresh</code>), probing available network capacity via slow start and congestion avoidance while reacting to packet loss or explicit congestion notification (ECN) without starving competing flows.</li>
+    </ul>
+
+    <h2>5. User Datagram Protocol (UDP) &amp; Transport Multiplexing</h2>
+    <p>
+        <strong>UDP</strong> offers a minimal, connectionless, datagram-oriented
+        transport layer directly above IP. Each UDP datagram carries source and
+        destination 16-bit port numbers, length, and an optional/mandatory
+        checksum (mandatory in IPv6, optional in IPv4), with no connection
+        setup, no sequence numbering, no retransmission timers, and no built-in
+        congestion or flow control.
+    </p>
+
+    <p>
+        Because UDP preserves message boundaries and avoids handshake or
+        retransmission state machine overhead, it fits low-latency queries,
+        real-time media, telemetry, service discovery, and user-space or
+        application-layer protocols (such as DNS, DHCP, NTP, or QUIC) that
+        implement their own reliability, ordering, or congestion logic where
+        needed. Conversely, applications sending large or sustained bulk traffic
+        over UDP must still respect network path capacity and congestion
+        behavior so they do not flood shared links or drop their own datagrams
+        at intermediate queues or receiver socket buffers.
+    </p>
+
+    <p>
+        Both TCP and UDP rely on transport-layer port demultiplexing to route
+        incoming segments or datagrams to the right socket. A listening or
+        bound UDP socket typically matches on destination IP and port (or
+        wildcard address), whereas an established TCP connection matches on the
+        full four-tuple (local IP, local port, remote IP, remote port) or falls
+        back to a listening socket on <code>SYN</code>.
+    </p>
+
+    <h2>6. Sockets, Buffers, Concurrency &amp; Packet Lifecycle</h2>
+    <p>
+        Between user-space applications and the protocol engine sits the
+        <strong>socket layer</strong>, which exposes network endpoints through
+        file descriptors or handles and supports operations such as socket
+        creation, binding, listening, accepting, connecting, sending, receiving,
+        shutting down, closing, and readiness polling (<code>poll</code>,
+        <code>epoll</code>, or equivalent event mechanisms).
+    </p>
+
+    <p>
+        Inside the kernel, packets move through structured buffer descriptors
+        (such as <code>sk_buff</code>-style packet buffers or mbufs) that carry
+        payload pointers, headroom/tailroom for adding or stripping protocol
+        headers without copying payloads, checksum/offload metadata, device and
+        socket references, and per-socket receive/send memory accounting.
+        Enforcing per-socket and global network memory limits ensures a single
+        misbehaving or slow-reading client cannot consume all of the system's
+        8 GiB DDR5 RAM with queued packets.
+    </p>
+
+    <p>
+        Concurrency across softirq/bottom-half receive paths, timer callbacks,
+        and sleeping user threads requires disciplined locking and synchronization.
+        Packet reception often runs in softirq or deferred interrupt context
+        where blocking is forbidden, so protocol state updates and socket queue
+        enqueues use carefully ordered spinlocks or lockless/RCU-style patterns
+        and wake sleeping reader/writer threads cleanly when data arrives or
+        buffer space frees up.
+    </p>
+
+    <ul>
+        <li><strong>Zero-Copy &amp; Page-Backed Buffers:</strong> Avoiding redundant CPU copies between user buffers, page cache/slab allocations, and DMA ring entries improves throughput at high link speeds, provided page lifetimes and DMA ownership are tracked accurately until NIC completion.</li>
+        <li><strong>Blocking vs. Non-Blocking Sockets:</strong> Blocking reads/writes sleep on a socket wait queue until data or send buffer space is available (or a timeout/signal fires), while non-blocking sockets return an immediate "would block" status when buffers are empty or full.</li>
+        <li><strong>Loopback &amp; Local Delivery:</strong> Traffic addressed to local interfaces can bypass physical wire transmission and loop through the protocol stack directly, exercising routing, socket queues, and checksum/segmentation logic for local IPC and testing.</li>
+    </ul>
+
+    <h2>7. Kernel Network Specification (Normative Baseline)</h2>
+    <p>
+        The specification below defines the normative kernel networking baseline
+        for a 64-bit x86_64 target system with 8 GiB DDR5 RAM, UEFI firmware,
+        minimum USB 2.x host support, VGA/GOP framebuffer output, PS/2 input,
+        and a 1 GiB FAT32 volume. Requirements are stated using normative
+        keywords (<strong>MUST</strong>, <strong>MUST NOT</strong>,
+        <strong>SHOULD</strong>, <strong>MAY</strong>).
+    </p>
+
+    <h3>7.1 Hardware, Bus &amp; Controller Requirements</h3>
+    <ol>
+        <li><strong>Target Architecture &amp; Memory Budget:</strong> The network subsystem <strong>MUST</strong> operate on 64-bit x86_64 processors with 8 GiB DDR5 physical memory, supporting 64-bit DMA/bus addresses where hardware supports them and enforcing explicit fallback/bounce limits when a controller is restricted to 32-bit or narrower DMA windows.</li>
+        <li><strong>PCIe &amp; MMIO Register Access:</strong> PCIe NIC drivers <strong>MUST</strong> discover devices via PCIe configuration space, read and validate Base Address Registers (BARs), map register and descriptor apertures into kernel virtual memory using non-cached (<code>UC</code>) attributes for control registers, and <strong>MUST NOT</strong> access unmapped or out-of-bounds BAR offsets.</li>
+        <li><strong>USB 2.x Network Adapter Support:</strong> On platforms exercising the minimum USB 2.x baseline or attaching USB network adapters, the USB stack <strong>MUST</strong> support USB 2.x host controller scheduling (high-speed 480 Mbps, full-speed 12 Mbps, low-speed 1.5 Mbps), perform clean firmware/SMM controller ownership handoff prior to active bus operation, and bind USB network class/vendor interfaces cleanly across hotplug and disconnect events.</li>
+        <li><strong>Descriptor Ring Invariants:</strong> Every TX and RX descriptor ring <strong>MUST</strong> maintain strict producer/consumer index bounds, ensure hardware descriptors and DMA buffers are initialized before exposing ownership to the NIC, and prevent ring wrap-around wrap/overwrite bugs when rings are full or empty.</li>
+        <li><strong>Interrupt Handling &amp; Poll Budgeting:</strong> NIC interrupt handlers <strong>MUST</strong> acknowledge hardware interrupt sources cleanly, <strong>MUST NOT</strong> sleep or acquire sleeping mutexes inside interrupt context, and <strong>SHOULD</strong> bound per-invocation packet processing via poll budgets or interrupt moderation to prevent receive livelock under packet floods.</li>
+        <li><strong>Hardware Offload Verification:</strong> Drivers <strong>MAY</strong> enable hardware checksum offload, segmentation offload (TSO/GSO), receive coalescing (LRO/GRO), or RSS multi-queue steering only when advertised by hardware capabilities and verified for the active packet format; otherwise the stack <strong>MUST</strong> perform software fallback cleanly.</li>
+        <li><strong>Link &amp; Error Recovery:</strong> Drivers <strong>MUST</strong> track link carrier status, speed, and duplex state, drop corrupted/oversized/runt frames safely, and provide reset/reinitialization recovery if a TX ring stalls or hardware reports fatal bus/FIFO errors.</li>
+    </ol>
+
+    <h3>7.2 Link Layer (Ethernet, ARP &amp; NDP)</h3>
+    <ol>
+        <li><strong>Ethernet Frame Parsing &amp; Bounds:</strong> The link layer <strong>MUST</strong> validate minimum and maximum frame lengths against the configured interface MTU and link framing rules before reading header fields, and <strong>MUST</strong> discard truncated or malformed frames without out-of-bounds reads.</li>
+        <li><strong>MAC Addressing &amp; Filtering:</strong> Each interface <strong>MUST</strong> maintain a valid 48-bit unicast MAC address, support broadcast frames, and enforce unicast/multicast/promiscuous filtering rules accurately so unintended frames do not pollute upper protocol layers.</li>
+        <li><strong>ARP (IPv4) Correctness:</strong> The IPv4 link-resolution layer <strong>MUST</strong> resolve local subnet and next-hop IPv4 addresses via ARP, bound ARP cache size, expire stale entries using aging timers, and <strong>MUST NOT</strong> allow unvalidated or flooded ARP traffic to corrupt kernel memory or cause unbounded table growth.</li>
+        <li><strong>NDP (IPv6) Correctness:</strong> Where IPv6 is enabled, the stack <strong>MUST</strong> support ICMPv6 Neighbor Solicitation and Neighbor Advertisement resolution with bounded neighbor caches, state transitions (incomplete, reachable, stale, delay, probe), and rate/validation checks.</li>
+        <li><strong>Next-Hop Resolution:</strong> When transmitting an IP packet, the link layer <strong>MUST</strong> resolve the hardware address of the next-hop gateway for off-subnet destinations rather than ARPing or soliciting for the final remote IP directly.</li>
+    </ol>
+
+    <h3>7.3 Network Layer (IPv4, IPv6, Routing &amp; ICMP/ICMPv6)</h3>
+    <ol>
+        <li><strong>Header &amp; Version Validation:</strong> The IP layer <strong>MUST</strong> validate IP version, header length, total/payload length consistency, IPv4 header checksums, and non-zero TTL / Hop Limit before routing or delivering a packet.</li>
+        <li><strong>TTL / Hop Limit &amp; Loop Prevention:</strong> For forwarded packets, the kernel <strong>MUST</strong> decrement TTL (IPv4) or Hop Limit (IPv6) by one; if the resulting value reaches zero, the kernel <strong>MUST</strong> drop the packet and <strong>MAY</strong> emit an ICMP/ICMPv6 Time Exceeded message subject to rate limits.</li>
+        <li><strong>Routing Table &amp; Local Delivery:</strong> The routing subsystem <strong>MUST</strong> support longest-prefix route lookup, local/loopback address recognition, interface selection, and default gateway fallback, returning an unreachable error when no route exists.</li>
+        <li><strong>MTU, Fragmentation &amp; Reassembly Limits:</strong> The stack <strong>MUST</strong> honor per-interface MTU values, handle IPv4 fragmentation/reassembly and Path MTU Discovery cleanly, enforce strict per-datagram and global fragment-reassembly byte/count limits and reassembly timeouts, and reject overlapping or malformed fragments safely.</li>
+        <li><strong>ICMP / ICMPv6 Error Handling:</strong> The kernel <strong>MUST</strong> respond to valid echo requests when enabled, rate-limit outbound ICMP/ICMPv6 error messages to prevent amplification or packet storms, and deliver actionable error notifications (such as destination unreachable or packet too big) to matching transport endpoints.</li>
+    </ol>
+
+    <h3>7.4 Transport Layer (TCP &amp; UDP)</h3>
+    <ol>
+        <li><strong>Port Space &amp; Demultiplexing:</strong> TCP and UDP <strong>MUST</strong> enforce the 16-bit port number space (<code>1</code>&ndash;<code>65535</code>, with port <code>0</code> reserved/special), prevent unauthorized binding conflicts according to address/reuse rules, and demultiplex incoming packets accurately across bound and connected sockets.</li>
+        <li><strong>TCP State Machine &amp; Sequence Integrity:</strong> TCP <strong>MUST</strong> implement full connection state transitions (including three-way handshake, data transfer, orderly <code>FIN</code> shutdown, <code>RST</code> handling, and <code>TIME_WAIT</code> protection), validate sequence and acknowledgment numbers against active receive/send windows, and reject out-of-window segments cleanly.</li>
+        <li><strong>TCP Retransmission, Flow &amp; Congestion Control:</strong> TCP <strong>MUST</strong> retransmit unacknowledged segments upon RTO expiration or loss indication using RTT-adaptive timers, honor the peer's advertised receive window for flow control, and apply congestion control (slow start, congestion avoidance, and loss/ECN response) rather than sending unpaced bursts indefinitely.</li>
+        <li><strong>SYN Flood Defense:</strong> A listening TCP socket <strong>MUST</strong> bound its pending connection backlog and <strong>SHOULD</strong> support SYN cookies or equivalent stateless/bounded handshake protection under high-rate <code>SYN</code> floods.</li>
+        <li><strong>UDP Datagram Semantics:</strong> UDP <strong>MUST</strong> preserve datagram message boundaries, validate UDP length and checksums (requiring valid checksums on IPv6 and checking IPv4 checksums when present/enabled), and <strong>MUST NOT</strong> fabricate reliability or ordering that UDP does not guarantee.</li>
+    </ol>
+
+    <h3>7.5 Sockets, Memory Accounting, Security &amp; Diagnostics</h3>
+    <ol>
+        <li><strong>Socket Lifecycle &amp; State Consistency:</strong> The socket layer <strong>MUST</strong> enforce valid state transitions for <code>socket</code>, <code>bind</code>, <code>listen</code>, <code>accept</code>, <code>connect</code>, <code>send</code>/<code>recv</code> (and vectored/message variants), <code>shutdown</code>, and <code>close</code>, releasing socket memory, queues, and reference counts deterministically when closed.</li>
+        <li><strong>User Pointer &amp; Argument Validation:</strong> All data transferred across the user-kernel boundary for socket calls <strong>MUST</strong> validate user buffer pointers, lengths, address structures, flags, and file descriptors, returning explicit error codes without reading/writing invalid user addresses or leaking uninitialized kernel memory.</li>
+        <li><strong>Per-Socket &amp; Global Memory Caps:</strong> The networking stack <strong>MUST</strong> track and bound memory used by RX/TX packet buffers, socket send/receive queues, reassembly buffers, and neighbor/route tables within the 8 GiB system memory budget so no single peer or socket can exhaust kernel memory.</li>
+        <li><strong>Concurrency &amp; Sleep Discipline:</strong> Code executing in softirq/interrupt/atomic context <strong>MUST NOT</strong> block or sleep; sleeping operations (such as blocking socket I/O or waiting for connection completion) <strong>MUST</strong> use wait queues with proper wakeup synchronization and signal/timeout handling.</li>
+        <li><strong>Observability &amp; Counters:</strong> The kernel <strong>SHOULD</strong> expose interface, protocol, and socket statistics (such as RX/TX packet and byte counts, drops, errors, retransmit/timeout counts, and active socket states) to aid diagnostics and performance tuning.</li>
+    </ol>
+
+    <h3>7.6 Multicast, Broadcast &amp; Address Resolution Controls</h3>
+    <ol>
+        <li><strong>Broadcast &amp; Multicast Filtering:</strong> The link and network layers <strong>MUST</strong> distinguish unicast, broadcast, and multicast addresses accurately, discard packets with invalid or bogon source/destination addresses where applicable, and <strong>MUST NOT</strong> forward directed or limited broadcasts blindly without explicit policy authorization.</li>
+        <li><strong>Group Membership &amp; Multicast MAC Mapping:</strong> Where IPv4 or IPv6 multicast is supported, the stack <strong>MUST</strong> track socket group memberships per interface, program multicast filters cleanly, and map multicast IP addresses to their corresponding link-layer multicast addresses.</li>
+        <li><strong>Neighbor Cache Bounds &amp; Stale Entry Handling:</strong> ARP and NDP caches <strong>MUST</strong> enforce maximum entry counts, support entry aging/refresh/probe states, and rate-limit solicitations/announcements so a single remote host cannot flood neighbor tables or trigger unbounded ARP/NDP traffic.</li>
+        <li><strong>IPv6 Link-Local &amp; Zone Handling:</strong> Where IPv6 is enabled, link-local addresses (<code>fe80::/10</code>) <strong>MUST</strong> be associated with a specific interface/zone index during route lookup, neighbor discovery, and socket binding so ambiguous link-local destinations do not select the wrong interface.</li>
+    </ol>
+
+    <h3>7.7 Socket Options, Control Messages &amp; Connection Lifecycle</h3>
+    <ol>
+        <li><strong>Socket Option Bounds &amp; Privileges:</strong> <code>setsockopt</code> and <code>getsockopt</code> equivalents <strong>MUST</strong> validate option level, option name, buffer length, and caller permissions, clamp requested buffer sizes to safe system bounds, and reject malformed or unsupported option values with an explicit error code.</li>
+        <li><strong>Address &amp; Port Reuse Rules:</strong> Port/address binding logic <strong>MUST</strong> enforce exclusive binding by default and permit <code>SO_REUSEADDR</code> or <code>SO_REUSEPORT</code> only according to standard socket-state and privilege rules so competing listeners cannot silently steal active traffic.</li>
+        <li><strong>Half-Close &amp; Abrupt Reset Handling:</strong> TCP <strong>MUST</strong> support half-close transitions (<code>FIN_WAIT_1</code>, <code>FIN_WAIT_2</code>, <code>CLOSE_WAIT</code>, <code>CLOSING</code>, <code>LAST_ACK</code>) and abortive resets (<code>RST</code>), ensuring unread receive data, unsent send queues, and socket references are drained or freed cleanly without leaking descriptors or memory.</li>
+        <li><strong>Timer Cancellation &amp; Lifetime Safety:</strong> Every retransmission, keepalive, persist, delayed-ACK, reassembly, and <code>TIME_WAIT</code> timer <strong>MUST</strong> be safely canceled or detached before its associated socket, connection block, or reassembly entry is freed, preventing timer callbacks from dereferencing reclaimed memory.</li>
+        <li><strong>Zero-Copy &amp; Scatter-Gather Integrity:</strong> When vectored I/O (<code>writev</code>/<code>readv</code>/<code>sendmsg</code>/<code>recvmsg</code>) or page-backed zero-copy paths are used, the kernel <strong>MUST</strong> validate every iovec/segment entry, pin or reference backing pages until hardware/peer consumption completes, and never expose kernel pages beyond the requested byte count.</li>
+    </ol>
+
+    <h3>7.8 Filtering, Isolation &amp; Fault Resilience</h3>
+    <ol>
+        <li><strong>Hook &amp; Firewall Ordering:</strong> If packet filtering or connection-tracking hooks are present, they <strong>MUST</strong> run at deterministic points along ingress, forwarding, and egress paths, avoid sleeping inside atomic/softirq hooks, and preserve packet header/checksum integrity when modifying or dropping packets.</li>
+        <li><strong>Denial-of-Service &amp; Resource Isolation:</strong> The networking stack <strong>MUST</strong> bound per-socket receive/send queues, SYN backlog sizes, fragment reassembly pools, and neighbor/route caches so slow readers, half-open connection floods, or malformed packet bursts cannot exhaust the 8 GiB DDR5 memory pool or starve local processes.</li>
+        <li><strong>Checksum &amp; Malformed Packet Resilience:</strong> Malformed headers, truncated payloads, invalid lengths, impossible offsets, or bad checksums <strong>MUST</strong> be dropped cleanly with error counters incremented, and <strong>MUST NOT</strong> trigger kernel panics, integer underflows/overflows, or out-of-bounds memory accesses.</li>
+        <li><strong>Interface Down, MTU Change &amp; Hotplug Teardown:</strong> Bringing an interface down, changing its MTU, or unplugging a USB/PCIe network device <strong>MUST</strong> invalidate stale routes/neighbors or adjust segmentation/fragmentation limits safely, abort or complete pending transfers cleanly, and release DMA rings and MMIO mappings without leaking resources.</li>
+    </ol>
+
+    <h2>8. Extended Networking Subsystems, Routing Policies &amp; Operational Edge Cases</h2>
+    <p>
+        Beyond basic unicast Ethernet frames, IPv4/IPv6 forwarding, and standard
+        TCP or UDP sockets, a production-grade kernel network stack handles a
+        wide set of secondary protocols, filtering hooks, virtual interfaces,
+        and timing edge cases. On a 64-bit x86_64 host with 8 GiB of DDR5 RAM
+        and a 1 GiB FAT32 volume, even simple network tools or client/server
+        services quickly touch multicast, broadcast, local address assignment,
+        netfilter/firewall hooks, socket options, and connection teardown quirks.
+    </p>
+
+    <p>
+        Multicast and broadcast traffic require special care at both the link
+        and network layers. Broadcast Ethernet frames (<code>FF:FF:FF:FF:FF:FF</code>)
+        and IPv4 limited or subnet broadcasts reach every host on the broadcast
+        domain and must be filtered carefully so broadcast storms or spurious
+        UDP datagrams do not overwhelm every listening socket or wake idle CPUs
+        unnecessarily. IPv4 multicast (<code>224.0.0.0/4</code>) and IPv6
+        multicast (<code>ff00::/8</code>) map onto multicast MAC ranges or
+        solicited-node multicast addresses and require group membership tracking
+        (such as IGMP for IPv4 and MLD for IPv6) so the NIC and stack only
+        accept groups that local sockets or routing daemons have actually joined.
+    </p>
+
+    <p>
+        Socket options and control messages give user space fine-grained control
+        over transport and network behavior without inventing new syscalls for
+        every knob. Common options govern socket buffer sizes (<code>SO_RCVBUF</code>,
+        <code>SO_SNDBUF</code>), address and port reuse (<code>SO_REUSEADDR</code>,
+        <code>SO_REUSEPORT</code>), keepalive probes (<code>SO_KEEPALIVE</code>),
+        linger behavior on close (<code>SO_LINGER</code>), non-blocking flags,
+        Nagle algorithm disabling (<code>TCP_NODELAY</code>), and packet/timestamp
+        ancillary metadata. Each option requires strict validation of length,
+        privilege level, and active socket state so an unprivileged caller
+        cannot bypass buffer caps or hijack bound ports.
+    </p>
+
+    <p>
+        Connection teardown and half-open states often expose subtle bugs in
+        custom or minimalist network stacks. When a peer sends <code>FIN</code>,
+        the local socket enters <code>CLOSE_WAIT</code>: the local application
+        can still read remaining buffered bytes and even write until it calls
+        <code>close()</code> or <code>shutdown()</code> to send its own
+        <code>FIN</code>. Conversely, if a peer crashes or reboots without sending
+        <code>FIN</code>, retransmissions eventually time out or receive
+        <code>RST</code>, freeing sockets and timers so connections do not linger
+        as zombie state forever.
+    </p>
+
+    <ul>
+        <li><strong>Packet Filtering &amp; Hook Points:</strong> Ingress, forwarding, local-in, local-out, and egress hooks allow firewall rules, connection tracking (conntrack), NAT, and policy drops to inspect or classify packets at well-defined points in the pipeline.</li>
+        <li><strong>Virtual &amp; Tunnel Interfaces:</strong> Loopback interfaces, virtual Ethernet pairs, bridge devices, and tunnel interfaces let the stack route traffic internally or across encapsulated links while reusing the same core packet-buffer and neighbor/route abstractions.</li>
+        <li><strong>TCP Timers &amp; Retransmission Discipline:</strong> Beyond the retransmission timer and <code>TIME_WAIT</code> timer, TCP relies on delayed-ACK timers, persist/zero-window probe timers, and keepalive timers; every timer must be canceled cleanly when its socket is destroyed to avoid use-after-free faults.</li>
+        <li><strong>IPv6 Dual-Stack &amp; Address Scopes:</strong> IPv6 introduces link-local, unique-local, and global addresses, zone indices for link-local scope disambiguation, and optional IPv4-mapped IPv6 addresses, all of which must be handled consistently across routing, neighbor discovery, and socket address validation.</li>
+    </ul>
+
+    <h2>9. Extended Kernel Network Specification (Normative Additions)</h2>
+    <p>
+        The following additional normative requirements expand the kernel
+        networking specification to cover multicast/broadcast handling, socket
+        options, connection teardown, timers, filtering hooks, and security
+        hardening on the target x86_64 architecture.
+    </p>
+</body>
+</html>

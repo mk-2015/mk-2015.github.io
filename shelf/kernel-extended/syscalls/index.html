@@ -1,0 +1,78 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Syscalls, Timer Syscalls &amp; APIs - Kernels</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="../">&larr; Back to Contents</a></p>
+    <h1>Syscalls, Timer Syscalls &amp; APIs</h1>
+    <hr>
+
+    <p>
+        User-space programs live behind privilege boundaries and cannot touch
+        hardware registers, page tables, device queues, or kernel memory
+        directly. System calls (<strong>syscalls</strong>) provide the controlled
+        gate through which user code asks the kernel to perform privileged work,
+        while system programming <strong>APIs</strong> wrap raw kernel entry
+        points into portable, structured interfaces for applications and
+        libraries.
+    </p>
+
+    <p>
+        Treating every syscall as a simple function call across a wall misses what
+        actually happens on the hardware. A syscall crosses privilege levels,
+        switches stacks, validates untrusted user pointers and lengths, checks
+        permissions and resource limits, and returns an error or result without
+        exposing uninitialized kernel bytes or destabilizing the caller.
+    </p>
+
+    <h2>1. Syscall Mechanisms, ABI &amp; Validation</h2>
+    <p>
+        On 64-bit x86 systems, user code invokes the kernel using dedicated fast
+        syscall instructions (such as <code>syscall</code> paired with
+        <code>sysret</code>) configured via model-specific registers, alongside
+        legacy trap or interrupt gates where older compatibility paths exist.
+        The <strong>Application Binary Interface (ABI)</strong> fixes which
+        register carries the syscall number, which registers carry arguments,
+        which register returns status or values, and which registers the kernel
+        may clobber.
+    </p>
+    <ul>
+        <li><strong>Stack Switching &amp; Per-CPU State:</strong> Entering kernel mode from user space requires switching from an untrusted user stack to a per-thread kernel stack and locating per-CPU kernel state safely (such as via swap-GS mechanisms on x86_64) before touching kernel data structures.</li>
+        <li><strong>Argument &amp; Pointer Validation:</strong> User-supplied pointers, lengths, file descriptors, and flags are untrusted input. A kernel must check address ranges and page accessibility before copying data to or from user space, reject overflowed sizes or invalid flags, and avoid dereferencing raw user pointers directly as kernel pointers.</li>
+        <li><strong>Error Conventions &amp; Restartability:</strong> Syscalls report failure cleanly through negative error codes or standard errno conventions rather than crashing the kernel, and blocking calls must handle signal interruption and restart semantics consistently.</li>
+    </ul>
+
+    <h2>2. Timer Syscalls &amp; Timekeeping Interfaces</h2>
+    <p>
+        Time is a core kernel service because user programs need timestamps,
+        monotonic intervals, sleeps, and deadlines for logging, animations,
+        network timeouts, and event loops. Timer syscalls expose hardware
+        clocks and kernel timer wheels safely without letting user code
+        reprogram hardware timers arbitrarily.
+    </p>
+    <ul>
+        <li><strong>Wall Clock vs. Monotonic Clocks:</strong> Wall-clock (realtime) time tracks calendar time and can jump backward or forward when adjusted by administrators or time synchronization, whereas monotonic clocks move forward steadily without wall-clock jumps, making them safer for measuring durations and timeouts.</li>
+        <li><strong>Sleep, Nanosleep &amp; Relative/Absolute Deadlines:</strong> Sleep syscalls suspend a thread until a duration elapses or an absolute deadline arrives, using high-resolution kernel timers when sub-tick precision is needed and waking the thread cleanly when the timer fires or a signal interrupts the wait.</li>
+        <li><strong>Interval Timers, POSIX Timers &amp; Timer File Descriptors:</strong> Beyond one-shot sleeps, kernels provide repeating interval timers, per-timer notification mechanisms (such as signals or queued events), and timer file descriptors (like <code>timerfd</code>) that integrate timer expirations directly into readiness or event-polling loops.</li>
+        <li><strong><code>clock_gettime</code> &amp; vDSO Optimization:</strong> Reading a clock frequently in tight loops or event-driven servers can make repeated privilege-mode transitions expensive. Kernels often expose a Virtual Dynamic Shared Object (<strong>vDSO</strong>)&mdash;a small kernel-mapped code page in user address space&mdash;so calls like reading a clock can read synchronized time state from memory using fast instructions (such as <code>RDTSC</code>/<code>RDTSCP</code> or clock-source data) without a full syscall round-trip when safe.</li>
+    </ul>
+
+    <h2>3. Raw Syscalls, System APIs &amp; C Libraries</h2>
+    <p>
+        Application authors rarely write raw assembly syscall stubs for every
+        operation. Instead, programs call a <strong>system API</strong>&mdash;such
+        as the POSIX API or a platform-specific C/system API&mdash;implemented by
+        a runtime or C library (such as <code>libc</code>) that translates high-level
+        calls into underlying syscalls, manages buffers, and sets error reporting.
+    </p>
+    <ul>
+        <li><strong>1-to-1 Wrappers vs. Multi-Syscall APIs:</strong> Some library functions map closely to a single syscall (such as <code>getpid</code> or <code>close</code>), while others combine multiple syscalls, option translations, or user-space state (such as <code>fopen</code> wrapping file descriptors with buffered I/O, or <code>select</code>/<code>poll</code>/<code>epoll</code> multiplexing readiness).</li>
+        <li><strong>ABI Stability &amp; Versioning:</strong> A syscall ABI is a contract between kernel and user space: once deployed, changing struct layouts, flag values, or syscall numbers breaks existing binaries. Versioning structures (such as including size or version fields) and keeping syscall numbers stable preserves compatibility across kernel upgrades.</li>
+        <li><strong>Kernel-Internal APIs vs. User-Space APIs:</strong> Inside the kernel, subsystems talk to each other through internal C/Rust interfaces (for VFS, memory, block/char devices, or timers) that have no stability guarantee across kernel versions and may assume locks or execution contexts that user-space APIs never see.</li>
+    </ul>
+</body>
+</html>

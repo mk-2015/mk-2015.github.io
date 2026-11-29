@@ -1,0 +1,130 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Display, VGA &amp; Graphics Cards - Kernels</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="../">&larr; Back to Contents</a></p>
+    <h1>Display, VGA &amp; Graphics Cards</h1>
+    <hr>
+
+    <p>
+        Putting pixels or text on a screen from a kernel crosses hardware buses,
+        firmware protocols, memory-mapped framebuffers, and display timing
+        engines. On a 64-bit x86 system with UEFI firmware, a linear framebuffer
+        or VGA display, and a discrete or integrated graphics card, the kernel
+        moves through distinct stages: taking over whatever display state firmware
+        configured at boot, driving a linear framebuffer cleanly, and eventually
+        handing modesetting and command submission to a proper graphics driver.
+    </p>
+
+    <p>
+        Display hardware is unforgiving about cache attributes, scanline pitch,
+        and register ordering. Writing to a framebuffer or GPU register through a
+        mismatched caching mode or using width instead of stride can turn readable
+        text or clean geometry into diagonal tearing, slow uncached reads, or a
+        hung display engine.
+    </p>
+
+    <h2>1. Legacy VGA, VBE &amp; UEFI Framebuffer Handoff</h2>
+    <p>
+        Historically, PC displays started with legacy VGA modes&mdash;including
+        80&times;25 text mode at physical address <code>0xB8000</code> (two bytes
+        per character cell: ASCII byte and attribute byte) and planar or packed
+        graphics modes programmed through VGA CRT, sequencer, and attribute
+        registers. Later, VESA BIOS Extensions (VBE) standardized linear
+        framebuffers on BIOS systems.
+    </p>
+    <ul>
+        <li><strong>UEFI GOP Linear Framebuffer:</strong> On a UEFI system, firmware typically initializes a linear pixel buffer via the Graphics Output Protocol (GOP) rather than relying on legacy VGA text mode. The kernel receives the framebuffer physical base address, horizontal and vertical resolution, pixel format (such as 32-bit BGRA or RGBA), and scanline pitch (pixels or bytes per row).</li>
+        <li><strong>Pitch vs. Width:</strong> Rows in a framebuffer are often padded for alignment or hardware constraints, so the byte offset to the next scanline uses the <em>pitch/stride</em> rather than <code>width * bytes_per_pixel</code>. Ignoring stride skews every row below the first.</li>
+        <li><strong>Early Text &amp; Console Rendering:</strong> Before a full windowing or terminal subsystem exists, a simple bitmap font renderer over the linear framebuffer (or a VGA text writer when legacy text mode is active) gives early kernel logs, panics, and boot diagnostics a reliable home.</li>
+    </ul>
+
+    <h2>2. Framebuffer Caching, MMIO &amp; Double Buffering</h2>
+    <p>
+        A linear framebuffer is a large block of device or shared memory mapped
+        into kernel virtual space. How the CPU accesses that buffer directly affects
+        both visual stability and throughput.
+    </p>
+    <ul>
+        <li><strong>Uncacheable vs. Write-Combining:</strong> Strictly uncacheable (<code>UC</code>) mappings prevent stale cache reads on hardware registers, but every individual pixel write is slow. <em>Write-combining</em> (<code>WC</code>, configured via page attributes or MTRR/PAT) allows the CPU to coalesce sequential writes into burst transfers toward the framebuffer while keeping ordering predictable for display output. Never read back heavily from <code>WC</code> framebuffer memory in hot loops, as uncached/WC reads are slow.</li>
+        <li><strong>Tearing &amp; Back Buffers:</strong> Drawing directly onto the scanned-out front buffer while the display controller reads frames can produce visible tearing when partial updates appear mid-scan. Rendering into an off-screen RAM back buffer and copying dirty regions or swapping buffers reduces tearing and avoids slow direct reads from video memory.</li>
+        <li><strong>VSync &amp; Scanout Timing:</strong> Coordinating frame flips or updates with vertical blanking/refresh timing keeps frame pacing steady and avoids updating regions mid-refresh when hardware exposes scanout or vblank status.</li>
+    </ul>
+
+    <h2>3. Graphics Cards, PCIe BARs &amp; Kernel Display Drivers</h2>
+    <p>
+        Discrete and integrated graphics cards connect over the PCI Express (PCIe)
+        bus (or integrate onto the processor/chipset die) and expose control
+        registers, command queues, and video memory windows through <strong>Base
+        Address Registers (BARs)</strong> in PCI configuration space.
+    </p>
+    <ul>
+        <li><strong>PCIe Enumeration &amp; BAR Mapping:</strong> The kernel discovers the graphics device on the PCIe bus, reads its BARs to find MMIO register blocks and aperture/VRAM physical addresses, and maps those physical ranges into kernel virtual memory with appropriate cache flags.</li>
+        <li><strong>Modesetting vs. Acceleration:</strong> A minimal boot display driver only needs to keep or set a scanout mode and write pixels (simple framebuffer / early KMS). Full graphics drivers separate <em>modesetting</em> (configuring CRTCs, encoders, connectors, clocks, and resolutions) from <em>rendering/acceleration</em> (managing buffer objects, GPU virtual address spaces, ring buffers, fences, and shaders).</li>
+        <li><strong>Firmware vs. Kernel Ownership:</strong> Firmware may leave a boot splash or basic scanout active across handoff, while a native GPU driver later resets display pipes, loads firmware microcode if required by the GPU architecture, sets up DMA/ring queues, and takes full control of display modes and power states.</li>
+    </ul>
+
+    <h2>4. EDID, Display Connectors &amp; Color Formats</h2>
+    <p>
+        Before a display controller can drive pixels onto a monitor or panel, it
+        needs to know what the display supports. Monitors communicate capability
+        metadata&mdash;such as supported resolutions, refresh rates, timing
+        parameters, and color capabilities&mdash;through <strong>Extended Display
+        Identification Data (EDID)</strong> over a display control channel (such as
+        I2C/DDC on HDMI/DVI/VGA or AUX channel transactions on DisplayPort/eDP).
+    </p>
+    <ul>
+        <li><strong>Preferred Timings &amp; Pixel Clocks:</strong> EDID advertises the display's native or preferred mode along with horizontal/vertical active pixels, blanking intervals, sync pulse widths/polarities, and pixel clock frequency. A modesetting driver must compute valid clock dividers and timing registers so the signal stays within both display and GPU limits.</li>
+        <li><strong>Pixel Formats &amp; Gamma/Color Spaces:</strong> Framebuffers and scanout engines represent colors in formats such as 24-bit or 32-bit packed RGB/BGR (for example, <code>XRGB8888</code> or <code>ARGB8888</code>), 10-bit per channel deep color, or YCbCr/YUV planes in media and video pipelines. Assuming a fixed channel order without checking pixel masks or format descriptors swaps red and blue channels or misinterprets alpha/padding bits.</li>
+        <li><strong>Hotplug Detection (HPD):</strong> Cables can be unplugged or switched at any time. Hotplug interrupts or connector status pins notify the kernel when a sink connects or disconnects so modesetting and audio/display state stay synchronized.</li>
+    </ul>
+
+    <h2>5. Console Handover, VT Switching &amp; User-Space Compositors</h2>
+    <p>
+        Early in boot, the display path acts as a simple console so kernel logs,
+        panics, and recovery prompts appear immediately. As the system matures,
+        display ownership often shifts from a basic boot framebuffer to a richer
+        kernel graphics subsystem and eventually to user-space display servers or
+        compositors.
+    </p>
+    <ul>
+        <li><strong>Early Boot Console to Kernel Modesetting:</strong> A minimal GOP or VGA console writes characters or pixels directly to the firmware-configured scanout buffer. Once a kernel display or DRM/KMS-style driver initializes, it takes over scanout and buffer management cleanly rather than leaving stale pointers or conflicting register writes behind.</li>
+        <li><strong>Text Consoles &amp; Virtual Terminals:</strong> Multiple virtual terminals or console sessions let you switch between text/console views and graphical sessions while keeping kernel diagnostic output reachable even if a user-space graphics server crashes or hangs.</li>
+        <li><strong>User-Space Compositors &amp; Kernel Buffers:</strong> Modern graphics stacks keep privileged modesetting, buffer allocation/sharing, and hardware fences in the kernel while letting user-space compositors or window servers assemble windows, apply damage tracking, and submit frames for display scanout.</li>
+    </ul>
+
+    <h2>6. Hardware Acceleration, DMA &amp; Power States</h2>
+    <p>
+        Modern graphics cards are programmable parallel processors paired with
+        dedicated memory controllers, display engines, and command schedulers.
+        Relying solely on CPU pixel writes works for early boot and simple text
+        consoles, but high resolutions, compositing, and 3D or compute workloads
+        depend on hardware offload and power management.
+    </p>
+    <ul>
+        <li><strong>Command Rings, Doorbells &amp; Fences:</strong> User space or kernel drivers write command packets into ring buffers in memory, ring a hardware doorbell register over MMIO, and track completion using fences or sequence numbers and GPU interrupts rather than busy-waiting on the GPU.</li>
+        <li><strong>IOMMU / DMA Remapping:</strong> Graphics hardware and display controllers perform Direct Memory Access (DMA) to read textures, command buffers, and scanout framebuffers from system RAM or VRAM. An IOMMU isolates device DMA addresses so a buggy or compromised GPU engine cannot overwrite arbitrary kernel or user pages.</li>
+        <li><strong>Display &amp; GPU Power Management:</strong> Display links, pixel clocks, and GPU engines draw substantial power when active. Turning off unused display pipes, lowering link rates when idle, and entering low-power sleep or runtime suspend states&mdash;and restoring register and clock state cleanly on resume&mdash;are essential parts of real graphics drivers.</li>
+    </ul>
+
+    <h2>7. Resolution, Refresh Rates &amp; Monitor Capabilities</h2>
+    <p>
+        A display mode is defined by both spatial dimensions&mdash;horizontal and
+        vertical <strong>resolution</strong> in pixels&mdash;and temporal cadence,
+        measured as <strong>refresh rate</strong> in hertz (Hz). While resolution
+        determines how many distinct picture elements fit across and down the
+        screen, refresh rate determines how many times per second the display
+        controller scans out a complete frame and the panel updates its image.
+    </p>
+    <ul>
+        <li><strong>Pixel Clock, Blanking &amp; Bandwidth Budgets:</strong> Driving a given resolution at a target refresh rate requires a pixel clock high enough to cover active pixels plus horizontal and vertical blanking intervals (front porch, sync pulse, and back porch). Higher resolutions or higher refresh rates demand higher pixel clock frequencies and greater link bandwidth across cables and display controllers, which can restrict available modes on older interfaces or conservative clock trees.</li>
+        <li><strong>Variable Refresh Rate (VRR):</strong> Fixed refresh rates lock scanout cadence to a constant interval, which can cause stutter or frame-pacing unevenness when rendered frame times vary. Variable refresh rate technologies&mdash;such as VESA Adaptive-Sync, HDMI VRR, or panel-specific VRR ranges&mdash;adjust blanking intervals dynamically so scanout stays aligned with frame completion within the monitor's supported minimum and maximum refresh bounds.</li>
+        <li><strong>Multi-Monitor Topologies &amp; Extended Desktops:</strong> Real systems often drive multiple monitors with different native resolutions, refresh rates, scaling factors, and panel technologies at the same time. The kernel and display stack must track each connected monitor's active mode independently, map virtual desktop coordinates across displays, and avoid forcing mismatched refresh rates or broken timings onto independent outputs.</li>
+    </ul>
+</body>
+</html>

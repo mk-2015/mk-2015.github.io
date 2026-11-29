@@ -1,0 +1,131 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Disk, NVMe, Flash &amp; File Systems - Kernels</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="../">&larr; Back to Contents</a></p>
+    <h1>Disk, NVMe, Flash &amp; File Systems</h1>
+    <hr>
+
+    <p>
+        Modern storage stacks bridge multi-gigabyte system memory&mdash;such as
+        8 GiB of DDR5 RAM&mdash;with high-parallelism flash controllers and
+        structured filesystem namespaces. On a 64-bit x86 system with UEFI
+        firmware, minimum USB 2.x support, VGA or GOP display, PS/2 input, and
+        a 1 GiB FAT32 volume alongside non-volatile block storage, a kernel
+        must coordinate NVMe command queues, NAND flash translation behaviors,
+        and filesystem semantics without sacrificing data integrity or CPU
+        efficiency.
+    </p>
+
+    <p>
+        Unlike single-queue legacy controllers that serialize I/O through one
+        command register at a time, NVMe exposes deep submission and completion
+        ring pairs mapped directly into DMA-accessible memory and backed by
+        message-signaled interrupts. Meanwhile, the underlying NAND flash media
+        imposes physical constraints&mdash;erase blocks, page-level writes,
+        wear leveling, and garbage collection&mdash;that shape how the drive
+        and filesystem interact over time.
+    </p>
+
+    <h2>1. NVMe Architecture, Queue Pairs &amp; Doorbell DMA</h2>
+    <p>
+        <strong>Non-Volatile Memory Express (NVMe)</strong> is a register and
+        command-set interface designed specifically for solid-state storage over
+        PCI Express. Instead of routing every block request through a legacy
+        host-bus adapter translation layer, NVMe lets the host driver place
+        fixed-size command entries directly into <strong>Submission Queues
+        (SQs)</strong> in RAM and receive status entries from <strong>Completion
+        Queues (CQs)</strong>.
+    </p>
+    <ul>
+        <li><strong>Admin &amp; I/O Queue Pairs:</strong> Queue 0 is the Admin Queue pair used for controller identification, queue creation/deletion, firmware management, and asynchronous event queries; multiple I/O queue pairs can be allocated across CPU cores or NUMA/interrupt domains to reduce lock contention.</li>
+        <li><strong>Doorbell Registers &amp; Interrupts:</strong> After writing command entries into a submission queue in memory, the driver writes the new tail index to the controller's MMIO doorbell register; the controller fetches commands via DMA, executes I/O, posts completion entries with a phase/cycle bit, and raises an interrupt (typically MSI or MSI-X) so the driver reaps completions and updates the CQ head doorbell.</li>
+        <li><strong>PRPs, SGLs &amp; IOMMU Mapping:</strong> Data payloads are described using Physical Region Pages (PRPs) or Scatter-Gather Lists (SGLs) pointing to DMA-mapped memory regions, requiring accurate physical/bus address translation, alignment checks, and IOMMU mapping lifecycles.</li>
+    </ul>
+
+    <h2>2. NAND Flash Mechanics, FTL &amp; Endurance</h2>
+    <p>
+        Beneath the block or NVMe interface, solid-state drives store bits in
+        <strong>NAND flash</strong> cells (SLC, MLC, TLC, or QLC). NAND flash has
+        asymmetric read, program (write), and erase granularities: data is
+        typically read and programmed in <strong>pages</strong> (such as 4 KiB
+        or 16 KiB), whereas cells must be erased in much larger <strong>erase
+        blocks</strong> before new data can be programmed into previously
+        written locations.
+    </p>
+    <ul>
+        <li><strong>Flash Translation Layer (FTL):</strong> Because logical block addresses (LBAs) written by the OS do not map one-to-one to fixed physical flash pages over time, the SSD's controller runs an FTL maintaining logical-to-physical mapping tables, out-of-place updates, and bad-block remapping.</li>
+        <li><strong>Garbage Collection &amp; Write Amplification:</strong> Updating a logical sector writes to a fresh physical page and marks the old page invalid; reclaiming space requires erasing blocks that still hold valid pages and copying live pages elsewhere, which increases physical writes relative to host writes (<em>write amplification</em>).</li>
+        <li><strong>Wear Leveling &amp; Trim/Discard:</strong> Flash cells endure a finite number of program/erase cycles, so the controller spreads erases across blocks (<em>wear leveling</em>). Passing discard/trim hints from the block/filesystem layer tells the controller which LBAs are no longer needed, reducing unnecessary page copies during garbage collection.</li>
+    </ul>
+
+    <h2>3. File Systems: Journaling, Copy-on-Write &amp; Metadata Integrity</h2>
+    <p>
+        A <strong>filesystem</strong> imposes hierarchical directories, file
+        metadata, allocation maps, and consistency rules over raw block
+        addresses. While a 1 GiB FAT32 volume provides straightforward cross-OS
+        compatibility and UEFI boot support, larger or crash-resilient storage
+        often relies on filesystems with stronger crash-recovery guarantees,
+        extended attributes, or scalable directory and extent indexing.
+    </p>
+    <ul>
+        <li><strong>Journaling File Systems:</strong> Record metadata changes (and optionally data) in a dedicated journal log before or alongside committing them to main on-disk structures, allowing fast crash recovery by replaying or aborting incomplete transactions after an unexpected power loss.</li>
+        <li><strong>Copy-on-Write (CoW) File Systems:</strong> Never overwrite live data or metadata blocks in place; instead, write updated blocks to new locations and atomically update tree pointers/roots, enabling snapshots, checksums, and atomic updates at the cost of extra allocation and fragmentation considerations.</li>
+        <li><strong>Allocators, Extents &amp; Directory Indexing:</strong> Modern filesystems track contiguous runs (<em>extents</em>) rather than single-block pointers for large files, use bitmaps or B-tree structures for free space and directories, and enforce permission/ownership checks and link counts consistently.</li>
+    </ul>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Storage / FS Concept</th>
+                <th>Primary Layer</th>
+                <th>Key Mechanism</th>
+                <th>Reliability &amp; Performance Trade-Off</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>NVMe Queues</strong></td>
+                <td>Block / PCIe Driver</td>
+                <td>Paired submission/completion rings in RAM with MMIO doorbells and MSI/MSI-X.</td>
+                <td>High queue depth and multi-core parallelism; requires disciplined DMA and completion tracking.</td>
+            </tr>
+            <tr>
+                <td><strong>FTL &amp; Wear Leveling</strong></td>
+                <td>SSD Controller (Flash)</td>
+                <td>Dynamic LBA-to-physical mapping, block erase cycles, and garbage collection.</td>
+                <td>Extends flash lifespan and hides erase-block constraints; background GC can add tail latency.</td>
+            </tr>
+            <tr>
+                <td><strong>Journaling</strong></td>
+                <td>Filesystem</td>
+                <td>Write-ahead log of metadata/data updates replayed or rolled back on recovery.</td>
+                <td>Faster recovery and clearer metadata consistency than unjournaled FAT; extra log I/O overhead.</td>
+            </tr>
+            <tr>
+                <td><strong>Copy-on-Write (CoW)</strong></td>
+                <td>Filesystem</td>
+                <td>Allocates new blocks on modification and updates references atomically.</td>
+                <td>Supports snapshots and integrity checks; can increase fragmentation or write amplification on random updates.</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h2>4. Block I/O Scheduling, Caching &amp; Crash Consistency</h2>
+    <p>
+        Even with fast NVMe hardware and 8 GiB of DDR5 memory, storage
+        performance and safety depend on how requests move through the block
+        layer and page cache.
+    </p>
+    <ul>
+        <li><strong>Request Merging &amp; Dispatch:</strong> Coalescing adjacent LBA requests and balancing throughput against latency across multi-queue devices keeps bus utilization high without starving foreground reads or sync barriers.</li>
+        <li><strong>Write Barriers &amp; Flush Semantics:</strong> Because drives and controllers may buffer writes in volatile write caches, explicit flush or barrier operations ensure critical filesystem commits reach non-volatile media in a safe order before reporting completion.</li>
+        <li><strong>Out-of-Memory &amp; Error Containment:</strong> Handle I/O errors, media timeouts, and low-memory writeback paths without deadlocking locks or leaving half-updated directory/inode state inconsistent.</li>
+    </ul>
+</body>
+</html>

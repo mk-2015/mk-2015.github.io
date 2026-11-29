@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Interrupts, Traps &amp; Syscalls - Kernels</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="../">&larr; Back to Contents</a></p>
+    <h1>Interrupts, Traps &amp; Syscalls</h1>
+    <hr>
+
+    <p>
+        Interrupts let hardware and software break into normal execution cleanly
+        instead of forcing the CPU to poll status registers continuously. On a
+        64-bit x86 kernel, every asynchronous device signal, CPU fault, timer
+        tick, and user-space system call passes through the Interrupt Descriptor
+        Table (IDT) and shares a single core rule: save execution state safely,
+        handle the event without corrupting kernel locks or stacks, and restore
+        context accurately.
+    </p>
+
+    <h2>1. Hardware Interrupts, Exceptions &amp; Top/Bottom Halves</h2>
+    <p>
+        Interrupts fall into broad categories: external hardware interrupts
+        (such as PS/2 keyboard and mouse IRQs, timers, or USB host controllers),
+        synchronous CPU exceptions (faults like page faults or divide-by-zero,
+        traps, and aborts like double faults), and software-triggered vectors.
+        Each vector in the IDT points to a stub that saves registers, records the
+        vector number and any hardware error code, and routes into a central C
+        dispatcher.
+    </p>
+    <ul>
+        <li><strong>Interrupt Controllers (PIC &amp; APIC):</strong> Legacy 8259 PICs route basic IRQs on low ports, while Local APICs and I/O APICs scale across multiple cores, support per-CPU timers, and deliver inter-processor interrupts (IPIs) such as TLB shootdowns or rescheduling signals.</li>
+        <li><strong>IST Stacks for Fatal Faults:</strong> Using Interrupt Stack Table (IST) entries in the Task State Segment (TSS) gives critical exceptions like double faults or non-maskable interrupts their own known stack, preventing a corrupted kernel stack from turning a fault into a silent triple fault.</li>
+        <li><strong>Top Half vs. Bottom Half:</strong> Keep the immediate interrupt handler (<em>top half</em>) short&mdash;acknowledge the interrupt controller, read urgent hardware data before FIFOs overrun, and defer heavier work (such as parsing packets, processing input queues, or flushing block I/O) to deferred work queues, softirqs, or kernel threads (<em>bottom half</em>).</li>
+    </ul>
+
+    <h2>2. Synchronous vs. Asynchronous Device I/O</h2>
+    <p>
+        Device I/O sits at the boundary between slow physical hardware&mdash;storage
+        drives, PS/2 or USB input devices, serial lines, or network interfaces&mdash;and
+        fast CPU cores. Whether a caller waits or moves on defines synchronous
+        versus asynchronous I/O.
+    </p>
+    <ul>
+        <li><strong>Synchronous I/O:</strong> The caller initiates a read or write and does not proceed past the request until completion is known. In a kernel or blocking driver path, the thread either polls status bits (common during early boot before interrupts are live) or sleeps on a wait queue until the device's completion interrupt wakes it up.</li>
+        <li><strong>Asynchronous I/O:</strong> The caller submits a request and continues executing other work while the hardware or DMA engine transfers data in the background. Completion arrives later via an interrupt, callback, completion ring, or readiness notification (such as <code>epoll</code>/<code>io_uring</code> in user space or completion queues inside kernel drivers).</li>
+        <li><strong>Polling, Interrupts &amp; DMA:</strong> Tight polling wastes CPU cycles but avoids interrupt latency for tiny or ultra-early transfers; interrupt-driven I/O frees the CPU while hardware works; Direct Memory Access (DMA) lets controllers move data directly between device buffers and RAM without copying every byte through CPU registers.</li>
+    </ul>
+
+    <h2>3. Timers, Ticks &amp; High-Resolution Scheduling</h2>
+    <p>
+        Without timers, a kernel has no reliable way to preempt a CPU-bound loop,
+        expire timeouts, pace network retransmissions, or measure elapsed time.
+        x86_64 platforms combine several timing sources with different precision
+        and power trade-offs.
+    </p>
+    <ul>
+        <li><strong>Periodic Ticks vs. Tickless (<code>NO_HZ</code>):</strong> Traditional fixed-frequency timer ticks fire at a steady rate (for example, 100 Hz or 1000 Hz) to update accounting and trigger scheduler checks. Modern kernels often support tickless operation so idle CPUs do not wake up unnecessarily just to service a periodic tick.</li>
+        <li><strong>APIC Timer, HPET &amp; TSC:</strong> Each core's Local APIC timer can run in periodic or one-shot/TSC-deadline mode for local scheduling and timeouts; the High Precision Event Timer (HPET) provides hardware counters and comparators; and the Time Stamp Counter (<code>RDTSC</code>/<code>RDTSCP</code>) gives fine-grained cycle timing once calibrated against a known reference clock.</li>
+        <li><strong>Timer Wheels &amp; Delayed Work:</strong> Short-term high-resolution timers handle tight delays and deadlines, while hierarchical timer wheels or heap structures track thousands of software timeouts efficiently without scanning every pending timer on every tick.</li>
+    </ul>
+
+    <h2>4. A Sprinkle on System Calls (Syscalls)</h2>
+    <p>
+        System calls are controlled entry gates from unprivileged user space (Ring 3)
+        into privileged kernel space (Ring 0). Where hardware interrupts arrive
+        unpredictably from outside events, a syscall is an intentional, synchronous
+        transition initiated by a thread requesting a kernel service such as file
+        access, memory mapping, or process control.
+    </p>
+    <ul>
+        <li><strong>Fast Syscall Instructions vs. IDT Traps:</strong> Older x86 paths used software interrupts (like <code>int 0x80</code>) through the IDT, whereas 64-bit x86 provides dedicated <code>syscall</code> and <code>sysret</code> instructions configured via Model-Specific Registers (<code>IA32_STAR</code>, <code>IA32_LSTAR</code>, <code>IA32_FMASK</code>) for lower entry/exit overhead.</li>
+        <li><strong>Stack Switching &amp; Argument Validation:</strong> A syscall must never trust the user stack pointer or user-supplied pointers blindly. The kernel switches to the thread's kernel stack (often via <code>SWAPGS</code> to reach per-CPU data), validates syscall numbers and user buffer bounds/permissions, executes the service, and returns status cleanly without leaking kernel state.</li>
+    </ul>
+
+    <h2>5. IRQs &amp; Exceptions</h2>
+    <p>
+        At the architecture level, every transfer through the Interrupt Descriptor
+        Table (IDT) falls into either an <strong>exception</strong> (generated synchronously
+        by the CPU during instruction execution) or an <strong>IRQ</strong> (an Interrupt
+        Request signaled by external hardware or routed by an interrupt controller).
+        Both push a hardware-defined frame onto the stack, switch privilege or stack
+        pointers when required, and vector into a handler, but their causes and recovery
+        rules differ sharply.
+    </p>
+    <ul>
+        <li><strong>Exceptions (Vectors 0&ndash;31):</strong> Triggered by faults (such as page faults <code>#PF</code> or general protection faults <code>#GP</code>, which return to the faulting instruction after fixup), traps (such as breakpoints <code>#BP</code>, which return to the next instruction), and aborts (such as double faults <code>#DF</code> or machine checks <code>#MC</code>, which indicate severe or unrecoverable states). Some exceptions push a hardware error code onto the stack before the saved instruction pointer.</li>
+        <li><strong>Hardware IRQs (Remapped Above Vector 31):</strong> External devices assert interrupt lines or message-signaled interrupts rather than being caused by the currently retiring instruction. Remapping hardware IRQs to vectors <code>0x20</code> and above prevents collisions with architectural CPU exceptions in vectors <code>0x00&ndash;0x1F</code>.</li>
+        <li><strong>Interrupt Context Discipline:</strong> IRQ handlers run in interrupt context rather than on behalf of a sleeping user thread, so they must avoid blocking operations, keep execution fast, acknowledge the controller cleanly, and hand heavier work off to deferred bottom-half paths.</li>
+    </ul>
+
+    <h2>6. Non-Maskable Interrupts (NMI)</h2>
+    <p>
+        A <strong>Non-Maskable Interrupt (NMI)</strong> is a high-priority hardware signal
+        (IDT vector <code>2</code> on x86) that is not blocked by clearing the processor's
+        maskable interrupt flag (<code>IF</code>). Because NMIs can arrive
+        even while ordinary interrupts are disabled or inside delicate critical sections,
+        an NMI handler must be minimal, re-entrant-safe, and careful about locks or
+        shared state.
+    </p>
+    <ul>
+        <li><strong>Hardware &amp; Diagnostic Triggers:</strong> NMIs typically signal critical hardware events&mdash;such as memory parity or bus errors, watchdog timers, or hardware performance-monitoring overflows and profiling/debugging probes.</li>
+        <li><strong>Dedicated Stack &amp; Nesting Care:</strong> Routing NMI through a dedicated Interrupt Stack Table (IST) stack in the TSS prevents stack corruption from breaking NMI delivery, while guarding against nested NMIs keeps state from clobbering itself.</li>
+        <li><strong>NMI Masking Gates:</strong> Although standard maskable IRQs cannot block NMI via <code>IF</code>, platform NMI gating controls (such as legacy CMOS/NMI enable bits) exist on PC hardware and should only be toggled deliberately during sensitive low-level sequences.</li>
+    </ul>
+
+    <h2>7. PIC, APIC &amp; OPIC</h2>
+    <p>
+        Interrupt controllers sit between hardware interrupt sources and CPU cores,
+        prioritizing signals, masking unwanted lines, delivering vectors, and receiving
+        End-of-Interrupt (EOI) acknowledgments. Different eras
+        and platforms use distinct controller designs:
+    </p>
+    <ul>
+        <li><strong>8259 PIC (Programmable Interrupt Controller):</strong> Two cascaded 8-line controllers (master and slave, providing 15 usable IRQ lines after the cascade line) accessed via I/O ports <code>0x20</code>/<code>0x21</code> and <code>0xA0</code>/<code>0xA1</code>. Simple and ubiquitous for early boot compatibility, but limited in IRQ count, mostly geared toward uniprocessor routing, and often masked/disabled once APIC routing takes over.</li>
+        <li><strong>APIC (Local APIC &amp; I/O APIC / x2APIC):</strong> The standard x86 multiprocessing interrupt architecture. Each core has a <strong>Local APIC</strong> (handling per-CPU timers, LVT entries, priority arbitration, EOI, and Inter-Processor Interrupts), paired with one or more <strong>I/O APICs</strong> (routing external and chipset interrupt pins to target CPUs and vectors) and <strong>x2APIC</strong> extensions using MSR access and wider APIC IDs on newer systems.</li>
+        <li><strong>OPIC (Open Programmable Interrupt Controller / OpenPIC):</strong> An alternative multiprocessing interrupt controller architecture (associated with late-1990s/early-2000s AMD/Cyrix efforts and PowerPC/embedded designs) intended to provide per-CPU routing, priorities, and SMP interrupt delivery without relying on the Intel APIC design. On modern x86_64 desktop and server boards, APIC (and MSI/MSI-X) is the standard rather than OPIC.</li>
+    </ul>
+</body>
+</html>

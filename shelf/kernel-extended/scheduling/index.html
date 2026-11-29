@@ -1,0 +1,94 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Threads, Scheduling &amp; Synchronization - Kernels</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="../">&larr; Back to Contents</a></p>
+    <h1>Threads, Scheduling &amp; Synchronization</h1>
+    <hr>
+
+    <p>
+        Once memory mappings, interrupt vectors, timers, and early device paths
+        are working, a kernel needs a way to multiplex execution across tasks.
+        Scheduling decides which runnable execution unit gets CPU time next, how
+        saved execution state moves on and off the processor, and how threads
+        block and wake up safely without races or wasted cycles.
+    </p>
+
+    <h2>1. Processes and Threads</h2>
+    <p>
+        Operating systems separate <strong>resource ownership</strong> from
+        <strong>CPU execution state</strong>. A <strong>process</strong> provides
+        the execution container&mdash;such as a virtual address space, open file
+        descriptors, credentials, and security boundaries&mdash;while a
+        <strong>thread</strong> represents an independent stream of execution with
+        its own register set, program counter, stack, and scheduling state.
+    </p>
+    <ul>
+        <li><strong>Single-Threaded vs. Multi-Threaded Processes:</strong> A process starts with one thread and can spawn additional threads that share the same address space and file table. Sharing an address space makes data exchange fast and low-overhead, but requires synchronization so concurrent writes do not corrupt shared structures.</li>
+        <li><strong>Kernel Threads vs. User Threads:</strong> Kernel threads execute inside kernel space with their own kernel stack and are scheduled directly by the kernel (for tasks like background page flusher or workqueue workers). User threads run in user mode and may map one-to-one to kernel threads or be multiplexed by a user-space runtime.</li>
+        <li><strong>Task Control Blocks:</strong> Each schedulable entity is tracked by a kernel structure (such as a task/thread control block) recording its state (runnable, running, blocked/sleeping, stopped, or zombie), priority or timing metrics, stack pointer, and pointers to its address space and parent/group relationships.</li>
+    </ul>
+
+    <h2>2. Context Switching</h2>
+    <p>
+        A <strong>context switch</strong> suspends one running thread and resumes
+        another by saving the outgoing thread's execution context and restoring
+        the incoming thread's saved context. Context switches happen voluntarily
+        (when a thread blocks on I/O, sleeps, or yields) or involuntarily/preemptively
+        (when a timer tick expires or a higher-priority task becomes runnable).
+    </p>
+    <ul>
+        <li><strong>Register &amp; Stack State:</strong> On 64-bit x86, the incoming path saves callee-saved general-purpose registers, stack pointer, instruction/return state, and flags (plus floating-point/vector state such as x87/SSE/AVX when needed), updates the kernel stack pointer or TSS stack references as appropriate, and loads the next thread's saved state.</li>
+        <li><strong>Address Space &amp; TLB Impact:</strong> Switching between threads within the <em>same</em> process keeps the same page table root (<code>CR3</code>), avoiding a full address-space switch. Switching to a thread in a <em>different</em> process reloads <code>CR3</code> (potentially with PCID tags to reduce TLB flushes), which invalidates or tags cached virtual-to-physical translations and can cause temporary cache and TLB warm-up misses.</li>
+        <li><strong>Direct vs. Indirect Cost:</strong> Beyond the instructions executed during the switch itself, indirect costs&mdash;cold instruction/data caches, branch predictor state, and TLB refills&mdash;often dominate total context-switch overhead under heavy multitasking.</li>
+    </ul>
+
+    <h2>3. Scheduling Algorithms</h2>
+    <p>
+        A CPU scheduler balances competing goals: keeping throughput high, keeping
+        interactive latency low, sharing CPU time fairly, and respecting
+        priorities or real-time deadlines. Different designs emphasize different
+        trade-offs:
+    </p>
+    <ul>
+        <li><strong>First-Come, First-Served (FCFS / FIFO):</strong> Runs tasks strictly in arrival order until completion or yield. Simple, but a long CPU-bound task can stall short interactive tasks behind it (the convoy effect).</li>
+        <li><strong>Shortest Job First (SJF) &amp; Shortest Remaining Time First (SRTF):</strong> Picks the task with the smallest total or remaining CPU burst to minimize average waiting time. Effective in theory, though predicting future CPU burst lengths accurately in general-purpose kernels is hard and long tasks can starve.</li>
+        <li><strong>Round Robin (RR):</strong> Gives each runnable task a fixed time quantum (time slice) in a cyclic queue, preempting when the slice expires. Improves responsiveness for interactive tasks compared to pure FIFO, though overly small slices increase context-switch overhead and overly large slices feel sluggish.</li>
+        <li><strong>Priority &amp; Multilevel Feedback Queues (MLFQ):</strong> Ranks tasks by static or dynamic priority so urgent work runs first. Multilevel feedback queues dynamically adjust priority and time slices based on observed behavior&mdash;boosting I/O-bound interactive tasks that yield early while lowering priority for long CPU hogs, often using aging or periodic boosts to prevent starvation.</li>
+        <li><strong>Fair / Virtual-Runtime Schedulers (such as CFS / EEVDF lineage):</strong> Tracks how much weighted CPU time each task has consumed (via virtual runtime or lag/eligibility relative to a fair share) and picks the task furthest behind its fair share so CPU time is distributed smoothly rather than via rigid fixed queues.</li>
+        <li><strong>Real-Time Scheduling (FIFO / Round-Robin / Deadline):</strong> Prioritizes strict timing guarantees over best-effort fairness, running eligible real-time tasks ahead of normal background tasks and using admission/deadline rules where deterministic response matters.</li>
+    </ul>
+
+    <h2>4. Multiprocessor Scheduling</h2>
+    <p>
+        On a multi-core or symmetric multiprocessing (SMP) system, the scheduler
+        must coordinate work across multiple cores without turning a single global
+        runqueue lock into a bottleneck or bouncing threads across distant caches.
+    </p>
+    <ul>
+        <li><strong>Per-CPU Runqueues &amp; Load Balancing:</strong> Modern SMP kernels maintain per-core (or per-domain) runqueues to minimize lock contention on fast local enqueue/dequeue paths, and run periodic or idle-triggered load balancing to pull work from busy cores onto idle ones.</li>
+        <li><strong>Cache Affinity &amp; NUMA Awareness:</strong> Keeping a thread on the same core or within the same cache/memory domain preserves hot cache lines and avoids cross-socket or cross-node memory latency. Aggressive load balancing must weigh fairness against breaking cache affinity.</li>
+        <li><strong>Preemption &amp; Inter-Processor Interrupts (IPIs):</strong> When a high-priority or time-sensitive thread becomes runnable on another CPU, the kernel can send a reschedule IPI to force that target core to check preemption promptly.</li>
+    </ul>
+
+    <h2>5. Blocking Process</h2>
+    <p>
+        A <strong>blocking</strong> (or sleeping) operation occurs when a thread
+        cannot make forward progress right now&mdash;for example, waiting for disk
+        or network I/O, keyboard/mouse input, a timer, or a locked mutex or
+        semaphore. Rather than spinning and burning CPU cycles while waiting, the
+        kernel transitions the thread out of the runnable state and places it on a
+        <strong>wait queue</strong> associated with that event or resource.
+    </p>
+    <ul>
+        <li><strong>Sleep &amp; Wakeup Lifecycle:</strong> The thread marks itself as non-runnable, links onto the resource's wait queue, and invokes the scheduler to switch to another runnable thread. Later, when the interrupt handler, DMA completion path, or lock releaser sees the condition become true, it unlinks the waiting thread from the queue and marks it runnable again so the scheduler can dispatch it.</li>
+        <li><strong>Avoiding Lost Wakeups:</strong> Setting task state and enqueuing onto the wait queue must be coordinated carefully with the condition check and wakeup path (using proper locking or atomic state transitions) so a wakeup signal cannot arrive in between the "is data ready?" check and putting the thread to sleep.</li>
+        <li><strong>Interruptible vs. Uninterruptible Sleep:</strong> <em>Interruptible</em> sleep allows a waiting thread to wake early if a signal arrives (returning an interrupted error so the caller can handle it), whereas <em>uninterruptible</em> sleep waits until the underlying hardware or kernel operation completes, which protects critical I/O or hardware states but can leave tasks stuck if a device hangs.</li>
+    </ul>
+</body>
+</html>
