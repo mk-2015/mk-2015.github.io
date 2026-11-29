@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Privilege Levels &amp; Hardware Protection - Kernels</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="../">&larr; Back to Contents</a></p>
+    <h1>Privilege Levels &amp; Hardware Protection</h1>
+    <hr>
+
+    <p>
+        Privilege levels (often called <strong>protection rings</strong>) divide CPU
+        execution into distinct authority domains so untrusted code cannot freely
+        overwrite kernel memory, reprogram hardware controllers, or hijack system
+        control flow. On a 64-bit x86 system with 8 GiB of DDR5 memory, UEFI
+        firmware, minimum USB 2.x support, VGA or GOP display output, PS/2
+        keyboard and mouse input, and a 1 GiB FAT32-formatted volume, hardware
+        enforces privilege checks automatically on every memory access, stack
+        operation, segment/descriptor load, and control-transfer instruction.
+    </p>
+
+    <p>
+        Rather than relying on software conventions alone, the processor checks
+        privilege rules in silicon before committing privileged state changes. If
+        less-privileged code attempts a restricted action&mdash;such as executing a
+        privileged instruction, touching an unmapped or supervisor-only page, or
+        loading an invalid selector&mdash;the CPU raises a synchronous exception
+        (such as a general protection fault <code>#GP</code> or page fault
+        <code>#PF</code>) so the kernel can reject the operation or handle it
+        safely.
+    </p>
+
+    <h2>1. Privilege Rings &amp; Hardware Protection</h2>
+    <p>
+        Privilege boundaries establish a clear trust hierarchy across software
+        layers. Applications and libraries operate under tight constraints where
+        their faults are isolated to their own process or address space, while
+        the kernel holds authority over physical memory, device controllers,
+        interrupt routing, and task scheduling.
+    </p>
+    <ul>
+        <li><strong>x86 Ring Architecture (Rings 0&ndash;3):</strong> The x86 architecture defines four privilege levels from Ring 0 (highest privilege) down to Ring 3 (lowest privilege). Most general-purpose operating systems use <strong>Ring 0</strong> for the kernel and <strong>Ring 3</strong> for user-space applications, keeping Rings 1 and 2 unused or reserved for specialized hypervisor/driver roles.</li>
+        <li><strong>CPL, DPL &amp; RPL:</strong> Hardware privilege checks compare the <strong>Current Privilege Level (CPL)</strong> (the active privilege of the currently executing code segment), the <strong>Descriptor Privilege Level (DPL)</strong> (the privilege required to access a segment, gate, or control structure), and the <strong>Requested Privilege Level (RPL)</strong> embedded in segment selectors.</li>
+        <li><strong>Why Privilege Separation Matters:</strong> A single bug or malicious payload inside a Ring 3 application crashes or terminates only that process; a bug inside Ring 0 kernel code runs with full hardware and memory authority, meaning a single flaw can compromise the entire kernel.</li>
+    </ul>
+
+    <table>
+        <thead>
+            <tr>
+                <th>Domain / Ring</th>
+                <th>Typical Role</th>
+                <th>Hardware &amp; Memory Authority</th>
+                <th>Fault / Compromise Impact</th>
+            </tr>
+        </thead>
+        <tbody>
+            <tr>
+                <td><strong>Ring 0 (Kernel)</strong></td>
+                <td>OS kernel, core subsystems, device drivers.</td>
+                <td>Full supervisor page access, control registers, MSRs, interrupts, and I/O ports (subject to policy/SMAP/SMEP).</td>
+                <td>Bug or exploit can corrupt kernel state, expose memory, or crash/compromise the whole system.</td>
+            </tr>
+            <tr>
+                <td><strong>Rings 1 &amp; 2</strong></td>
+                <td>Rarely used in mainstream x86 OSes; legacy/specialized drivers or VMM roles.</td>
+                <td>Intermediate descriptor privilege levels between Ring 0 and Ring 3.</td>
+                <td>Limited by DPL checks; flat 64-bit paging and OS conventions favor a simple Ring 0 / Ring 3 split.</td>
+            </tr>
+            <tr>
+                <td><strong>Ring 3 (User Space)</strong></td>
+                <td>Applications, shells, runtimes, user services.</td>
+                <td>Restricted to user-accessible mappings and permitted syscalls/ABIs; blocked from privileged instructions and supervisor pages.</td>
+                <td>Fault or crash terminates or isolates the offending process without taking down the kernel.</td>
+            </tr>
+        </tbody>
+    </table>
+
+    <h2>2. Long Mode (x86_64) Privilege Rules, Stacks &amp; Page Tables</h2>
+    <p>
+        In 64-bit <strong>long mode</strong>, segmentation is simplified compared to
+        legacy protected mode: flat code and data segments use base address zero
+        and full linear addressing, while privilege enforcement still relies on
+        code-segment descriptors, the Task State Segment (TSS), stack switching,
+        and page-table permission bits.
+    </p>
+    <ul>
+        <li><strong>User vs. Supervisor Paging (<code>U/S</code> &amp; <code>R/W</code>):</strong> Every level of the 4-level or 5-level paging hierarchy carries user/supervisor (<code>U/S</code>) and read/write (<code>R/W</code>) bits (alongside execute-disable <code>NX</code>). If any page-table level marks a translation supervisor-only (<code>U/S = 0</code>), Ring 3 code cannot read, write, or execute that virtual address&mdash;and modern kernels also enforce supervisor protection against accessing or executing user pages (such as SMAP and SMEP) inside Ring 0 unless explicitly allowed.</li>
+        <li><strong>Privilege Transitions &amp; Stack Switching:</strong> Transitioning from Ring 3 to Ring 0&mdash;via a system call (such as <code>syscall</code>), hardware interrupt, or CPU exception&mdash;must switch away from the untrusted user stack onto a kernel-owned stack so user space cannot forge stack frames or corrupt kernel return state. The TSS supplies kernel stack pointers (such as <code>RSP0</code>) and Interrupt Stack Table (IST) pointers for critical exceptions like double fault, NMI, or machine check.</li>
+        <li><strong>Returning to User Space Safely:</strong> Before returning from Ring 0 to Ring 3 (via <code>sysret</code> or <code>iretq</code>), the kernel must restore clean user segment selectors, flags, instruction pointer, and stack pointer, ensure no unvalidated kernel pointers or uninitialized kernel bytes leak into user registers or buffers, and verify canonical 64-bit addresses.</li>
+    </ul>
+
+    <h2>3. Kernel Space, User Space &amp; Virtualization Contexts</h2>
+    <p>
+        Privilege levels interact directly with virtual address-space layouts and
+        virtualization modes. On a 64-bit x86_64 kernel, the virtual address space
+        is split into a user-accessible canonical half and a kernel-accessible
+        canonical half (often using a higher-half kernel mapping so user processes
+        can share a consistent kernel upper half or isolate kernel page tables
+        during user execution).
+    </p>
+    <ul>
+        <li><strong>System Calls vs. Privileged Instructions:</strong> User code cannot execute privileged instructions like <code>cli</code>/<code>sti</code>, <code>lgdt</code>, <code>lidt</code>, <code>mov cr3</code>, <code>wrmsr</code>, or raw port I/O (<code>in</code>/<code>out</code> when I/O permission bitmap/<code>IOPL</code> blocks it). Instead, user code requests services through controlled syscall entry points where the kernel validates arguments, checks permissions, and performs the privileged action on the caller's behalf.</li>
+        <li><strong>Firmware &amp; System Management Mode (SMM):</strong> Before kernel handoff, UEFI runs in a privileged pre-boot environment; even after boot, x86 platforms can enter System Management Mode (SMM) via System Management Interrupts (SMIs) into an isolated SMRAM context invisible to standard OS rings, making clean firmware/USB/ACPI handoff essential during initialization.</li>
+        <li><strong>Hypervisors &amp; Guest Privilege:</strong> When hardware virtualization extensions (such as Intel VT-x or AMD-V) are active, a hypervisor runs in a distinct virtualization root mode while guest kernels (Ring 0) and guest user programs (Ring 3) run in non-root guest context, keeping host hypervisor state isolated from guest operating systems.</li>
+    </ul>
+</body>
+</html>
