@@ -3,91 +3,146 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Init in c</title>
+    <title>Init in C - The Internet Library</title>
     <link rel="stylesheet" href="/static/global.css">
 </head>
 <body>
+    <p><a href="/">Home</a></p>
+    <h1>Init in C</h1>
+    <hr>
+
+    <h2>Contents</h2>
+    <ul>
+        <li><a href="#what">What is an Init System?</a></li>
+        <li><a href="#when">When does Init run?</a></li>
+        <li><a href="#why">Why write an Init System in C?</a></li>
+        <li><a href="#where">Where is Init used?</a></li>
+        <li><a href="#how">How does Init work in C?</a></li>
+    </ul>
+
+    <hr>
+
     <div class="document">
-        <pre>
-        What is an <strong>Init system</strong> anyways?
-         -> An init system is launched by the kernel, like linux.
-            Init prepares mounts, process reaping, configuration
-            services and more. On windows its smss, because microsoft
-            said so, On linux its most popular one its <strong>Systemd</strong>
+        <div id="what">
+            <h2>What is an Init System?</h2>
+            <p>
+                An init system is the first user-space process (<strong>PID 1</strong>) launched by the kernel once early boot finishes.
+                It prepares virtual and real filesystems, starts core services, manages sessions and devices, and reaps orphaned child processes.
+                On Windows, early session initialization is handled by <code>smss.exe</code> (Session Manager Subsystem).
+                On Linux, common implementations include <strong>systemd</strong>, OpenRC, runit, s6, dinit, and BusyBox <code>init</code>.
+            </p>
+            <p>
+                Reference: <a href="https://en.wikipedia.org/wiki/Init" target="_blank" rel="noopener noreferrer">Wikipedia: Init</a>
+            </p>
+            <p>
+                <a href="https://github.com/mk-2015/openint" target="_blank" rel="noopener noreferrer">Check out my init, OpenINT</a>
+            </p>
+        </div>
 
-            For more info go here: <strong><a href="https://en.wikipedia.org/wiki/Init" target="_blank">Wikipage on Init</a></strong>
-        </pre>
+        <div id="when">
+            <h2>When does Init run?</h2>
+            <p>
+                Init runs right after the kernel initializes hardware drivers, mounts the root filesystem or <code>initramfs</code>, and executes <code>/sbin/init</code> (or the binary passed via the <code>init=</code> kernel boot parameter) as <strong>PID 1</strong>.
+                It stays alive for the entire lifetime of the system until shutdown or reboot, when it terminates remaining processes, flushes filesystems, and invokes <code>reboot()</code>.
+            </p>
+        </div>
 
-        <pre>
-        <pre><code>#define _POSIX_C_SOURCE 200809L
-            #include &lt;signal.h&gt;
-            #include &lt;stdio.h&gt;
-            #include &lt;stdlib.h&gt;
-            #include &lt;sys/mount.h&gt;
-            #include &lt;sys/reboot.h&gt;
-            #include &lt;sys/wait.h&gt;
-            #include &lt;unistd.h&gt;
+        <div id="why">
+            <h2>Why write an Init System in C?</h2>
+            <p>
+                Writing an init system in C gives direct, lightweight control over POSIX and Linux system calls (<code>fork</code>, <code>execv</code>, <code>waitpid</code>, <code>sigwait</code>, <code>mount</code>, <code>reboot</code>) with minimal runtime overhead and no heavy external runtime dependencies.
+                Because PID 1 has special kernel responsibilities—especially reaping orphaned processes and handling signals—C makes low-level process and resource management explicit and predictable.
+            </p>
+        </div>
 
-            int main(void) {
-                if (getpid() != 1) {
-                    fprintf(stderr, "Must be run as PID 1\n");
-                    return 1;
-                }
+        <div id="where">
+            <h2>Where is Init used?</h2>
+            <p>
+                Init systems run across Linux desktops, servers, embedded boards, appliances, rescue environments, and custom container or QEMU rootfs images.
+                While full distributions often run service managers like <code>systemd</code> or OpenRC, minimal rootfs images and custom system builds frequently use small C init binaries tailored to their exact boot needs.
+            </p>
+        </div>
 
-                // Block signals so they aren't lost and can be handled synchronously
-                sigset_t set;
-                sigemptyset(&amp;set);
-                sigaddset(&amp;set, SIGUSR1);
-                sigaddset(&amp;set, SIGUSR2);
-                sigaddset(&amp;set, SIGCHLD);
-                sigprocmask(SIG_BLOCK, &amp;set, NULL);
+        <div id="how">
+            <h2>How does Init work in C?</h2>
+            <p>
+                A basic C init process verifies <code>getpid() == 1</code>, blocks signals like <code>SIGCHLD</code>, <code>SIGTERM</code>, <code>SIGUSR1</code>, and <code>SIGUSR2</code> with <code>sigprocmask()</code>, mounts required virtual filesystems such as <code>/proc</code> and <code>/sys</code>, spawns a shell or service supervisor via <code>fork()</code> and <code>execv()</code>, and loops on <code>sigwait()</code> to reap exited children with <code>waitpid(-1, NULL, WNOHANG)</code> or trigger poweroff/reboot.
+            </p>
+            <pre><code>#define _POSIX_C_SOURCE 200809L
+#include &lt;signal.h&gt;
+#include &lt;stdio.h&gt;
+#include &lt;stdlib.h&gt;
+#include &lt;sys/mount.h&gt;
+#include &lt;sys/reboot.h&gt;
+#include &lt;sys/wait.h&gt;
+#include &lt;unistd.h&gt;
 
-                // Mount virtual filesystems
-                mount("proc", "/proc", "proc", 0, NULL);
-                mount("sysfs", "/sys", "sysfs", 0, NULL);
+int main(void) {
+    if (getpid() != 1) {
+        fprintf(stderr, "Must be run as PID 1\n");
+        return 1;
+    }
 
-                setenv("PATH", "/bin:/sbin:/usr/bin:/usr/sbin", 1);
-                setenv("TERM", "linux", 1);
+    // Block signals so they can be handled synchronously via sigwait()
+    sigset_t set;
+    sigemptyset(&amp;set);
+    sigaddset(&amp;set, SIGUSR1);
+    sigaddset(&amp;set, SIGUSR2);
+    sigaddset(&amp;set, SIGCHLD);
+    sigprocmask(SIG_BLOCK, &amp;set, NULL);
 
-                // Spawn shell
-                if (fork() == 0) {
-                    // Unblock signals for the child process
-                    sigprocmask(SIG_UNBLOCK, &amp;set, NULL);
-                    char *argv[] = {"/bin/sh", NULL};
-                    execv(argv[0], argv);
-                    perror("execv failed");
-                    exit(1);
-                }
+    // Mount virtual filesystems
+    if (mount("proc", "/proc", "proc", 0, NULL) != 0) {
+        perror("mount /proc");
+    }
+    if (mount("sysfs", "/sys", "sysfs", 0, NULL) != 0) {
+        perror("mount /sys");
+    }
 
-                // Main event loop: handle signals and reap zombies
-                int sig;
-                while (1) {
-                    sigwait(&amp;set, &amp;sig);
+    setenv("PATH", "/bin:/sbin:/usr/bin:/usr/sbin", 1);
+    setenv("TERM", "linux", 1);
 
-                    if (sig == SIGCHLD) {
-                        // Reap all dead children without blocking
-                        while (waitpid(-1, NULL, WNOHANG) &gt; 0);
-                    } else if (sig == SIGUSR1 || sig == SIGUSR2) {
-                        // Gracefully terminate remaining processes
-                        kill(-1, SIGTERM);
-                        sleep(1);
-                        kill(-1, SIGKILL);
+    // Spawn initial shell
+    pid_t pid = fork();
+    if (pid &lt; 0) {
+        perror("fork failed");
+        return 1;
+    }
+    if (pid == 0) {
+        sigprocmask(SIG_UNBLOCK, &amp;set, NULL);
+        char *argv[] = {"/bin/sh", NULL};
+        execv(argv[0], argv);
+        perror("execv failed");
+        _exit(1);
+    }
 
-                        // Flush filesystem buffers to disk
-                        sync();
+    // Main loop: reap zombies and handle shutdown/reboot signals
+    int sig;
+    while (1) {
+        if (sigwait(&amp;set, &amp;sig) != 0) {
+            continue;
+        }
 
-                        // Execute poweroff or reboot
-                        if (sig == SIGUSR1) {
-                            reboot(RB_POWER_OFF);
-                        } else {
-                            reboot(RB_AUTOBOOT);
-                        }
-                    }
-                }
+        if (sig == SIGCHLD) {
+            while (waitpid(-1, NULL, WNOHANG) &gt; 0) {
+            }
+        } else if (sig == SIGUSR1 || sig == SIGUSR2) {
+            kill(-1, SIGTERM);
+            sleep(1);
+            kill(-1, SIGKILL);
+            sync();
 
-                return 0;
-            }</code></pre>
-        </pre>
+            if (sig == SIGUSR1) {
+                reboot(RB_POWER_OFF);
+            } else {
+                reboot(RB_AUTOBOOT);
+            }
+        }
+    }
+
+    return 0;
+}</code></pre>
+        </div>
     </div>
 </body>
 </html>

@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>JSON - The Internet Library</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="/">Home</a></p>
+    <h1>JSON - A configuration and data format</h1>
+    <hr>
+    
+    <h2>Contents</h2>
+    <ul>
+        <li><a href="#what">What is JSON</a></li>
+        <li><a href="#who">Who created JSON</a></li>
+        <li><a href="#standard">What is the standard</a></li>
+        <li><a href="#example">Example</a></li>
+        <li><a href="#cexample">Example using C</a></li>
+    </ul>
+
+    <hr>
+
+    <div id="what">
+        <h3>What is JSON?</h3>
+        <p>
+            JSON stands for <strong>JavaScript Object Notation</strong>. It is a lightweight, text-based data-interchange format derived from JavaScript object and array syntax, widely used for web APIs, data storage, and application configuration files.
+        </p>
+    </div>
+
+    <div id="who">
+        <h3>Who created JSON?</h3>
+        <p>
+            Douglas Crockford specified and popularized JSON, sending the first JSON message with Chip Morningstar in April 2001 at State Software, a company Crockford co-founded.
+        </p>
+    </div>
+
+    <div id="standard">
+        <h3>What is the standard for JSON?</h3>
+        <ul>
+            <li>IETF: <strong><a href="https://www.rfc-editor.org/rfc/rfc8259.html" target="_blank" rel="noopener noreferrer">RFC 8259 / STD 90</a></strong></li>
+            <li>Ecma International: <strong><a href="https://ecma-international.org/wp-content/uploads/ECMA-404_2nd_edition_december_2017.pdf" target="_blank" rel="noopener noreferrer">ECMA-404</a></strong></li>
+            <li>ISO/IEC: <strong>ISO/IEC 21778</strong> <span class="note">(Paid specification; direct download link not included.)</span></li>
+        </ul>
+    </div>
+
+    <div id="example">
+        <h3>Example</h3>
+        <p><code>users_and_config.json</code></p>
+        <pre><code>
+{
+    "users": [
+        {"name": "alice", "email": "alice.2000@gmail.com"},
+        {"name": "bob", "email": "bob.yeah@yahoo.com"}
+    ],
+    "config": {
+        "port": 80,
+        "db": "db1.company.org"
+    }
+}</code></pre>
+    </div>
+
+    <div id="cexample">
+        <h3>Example in C using libjson</h3>
+        <p class="note">Full C source is kept in a separate file:</p>
+        <p><a href="/source/json-libjson.c">Source libjson</a></p>
+    </div>
+</body>
+</html>
