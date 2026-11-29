@@ -1,0 +1,77 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>UDP Sockets in C - The Internet Library</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="/">Home</a></p>
+    <h1>UDP Sockets in C</h1>
+    <hr>
+
+    <h2>Contents</h2>
+    <ul>
+        <li><a href="#what">What is a UDP Socket?</a></li>
+        <li><a href="#when">When do you use UDP Sockets?</a></li>
+        <li><a href="#why">Why write UDP Socket code in C?</a></li>
+        <li><a href="#where">Where are UDP Sockets used?</a></li>
+        <li><a href="#how">How do UDP Sockets work in C?</a></li>
+        <li><a href="#source">Source Implementations</a></li>
+    </ul>
+
+    <hr>
+
+    <div class="document">
+        <div id="what">
+            <h2>What is a UDP Socket?</h2>
+            <p>
+                A UDP socket is a connectionless, message-oriented datagram endpoint built on the User Datagram Protocol (<code>SOCK_DGRAM</code>).
+                Unlike TCP (<code>SOCK_STREAM</code>), UDP does not establish a session handshake, guarantee delivery or arrival order, or perform congestion control.
+                Each <code>sendto()</code> call sends a discrete datagram, and each <code>recvfrom()</code> call reads a single datagram (truncated if the caller's buffer is smaller than the packet).
+            </p>
+        </div>
+
+        <div id="when">
+            <h2>When do you use UDP Sockets?</h2>
+            <p>
+                Use UDP sockets when low latency, minimal header/handshake overhead, or periodic state updates matter more than guaranteed delivery of every packet—such as DNS lookups, NTP time sync, game state packets, telemetry beacons, or custom protocols that implement their own reliability/sequence numbers in user space.
+                Use TCP instead when ordered, reliable byte-stream delivery is required without rebuilding retransmissions yourself.
+            </p>
+        </div>
+
+        <div id="why">
+            <h2>Why write UDP Socket code in C?</h2>
+            <p>
+                Writing UDP socket code in C keeps packet layout, buffer boundaries, timeouts, and source/destination <code>sockaddr</code> structures explicit and lightweight.
+                Because datagrams can be dropped, duplicated, or reordered, C makes handling timeouts, retries, and message framing direct without hidden runtime overhead.
+            </p>
+        </div>
+
+        <div id="where">
+            <h2>Where are UDP Sockets used?</h2>
+            <p>
+                UDP sockets power DNS resolvers, DHCP, VPN tunnels (such as WireGuard), QUIC/HTTP/3 transport, multiplayer game servers, metrics/log collectors, and local network discovery protocols.
+            </p>
+        </div>
+
+        <div id="how">
+            <h2>How do UDP Sockets work in C?</h2>
+            <p>
+                A client resolves a target host and port via <code>getaddrinfo()</code>, opens a <code>SOCK_DGRAM</code> socket, sends a datagram to a specific peer address using <code>sendto()</code>, and waits for a reply datagram using <code>recvfrom()</code> (typically paired with a receive timeout or poll/select so a dropped packet does not block forever).
+                On Windows, initialize Winsock with <code>WSAStartup()</code> and close with <code>closesocket()</code>; with <code>libuv</code>, resolution, send, and receive run on an event loop (<code>uv_run()</code>) using <code>uv_udp_t</code>.
+            </p>
+        </div>
+
+        <div id="source">
+            <h2>Source Implementations</h2>
+            <ul>
+                <li><a href="/source/socket-udp-windows.c">Windows (Winsock2): <code>/source/socket-udp-windows.c</code></a></li>
+                <li><a href="/source/socket-udp-unix.c">UNIX / Linux (POSIX): <code>/source/socket-udp-unix.c</code></a></li>
+                <li><a href="/source/socket-udp-libuv.c">Event Loop (libuv): <code>/source/socket-udp-libuv.c</code></a></li>
+            </ul>
+        </div>
+    </div>
+</body>
+</html>

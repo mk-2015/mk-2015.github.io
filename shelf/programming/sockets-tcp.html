@@ -1,0 +1,76 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>TCP Sockets in C - The Internet Library</title>
+    <link rel="stylesheet" href="/static/global.css">
+</head>
+<body>
+    <p><a href="/">Home</a></p>
+    <h1>TCP Sockets in C</h1>
+    <hr>
+
+    <h2>Contents</h2>
+    <ul>
+        <li><a href="#what">What is a TCP Socket?</a></li>
+        <li><a href="#when">When do you use TCP Sockets?</a></li>
+        <li><a href="#why">Why write TCP Socket code in C?</a></li>
+        <li><a href="#where">Where are TCP Sockets used?</a></li>
+        <li><a href="#how">How do TCP Sockets work in C?</a></li>
+        <li><a href="#source">Source Implementations</a></li>
+    </ul>
+
+    <hr>
+
+    <div class="document">
+        <div id="what">
+            <h2>What is a TCP Socket?</h2>
+            <p>
+                A TCP socket is a connection-oriented, reliable, ordered byte-stream endpoint built on the Transmission Control Protocol (<code>SOCK_STREAM</code>).
+                Unlike UDP (<code>SOCK_DGRAM</code>), TCP handles packet retransmissions, ordering, congestion control, and flow control in the network stack so applications read and write a continuous stream of bytes rather than discrete datagrams.
+            </p>
+        </div>
+
+        <div id="when">
+            <h2>When do you use TCP Sockets?</h2>
+            <p>
+                Use TCP sockets when delivery order, reliability, and error recovery matter more than low-latency datagram loss—such as HTTP/HTTPS APIs, RPC/control channels, file transfers, database connections, and SSH sessions.
+                Use UDP instead when occasional lost packets are acceptable and minimal round-trip overhead is preferred (such as real-time media, DNS queries, or game state updates).
+            </p>
+        </div>
+
+        <div id="why">
+            <h2>Why write TCP Socket code in C?</h2>
+            <p>
+                Writing TCP socket code in C gives direct control over socket setup, buffer sizing, partial reads/writes, connection teardown, and platform differences.
+                Because TCP is a byte stream rather than a message-framed protocol, C makes framing (length prefixes, delimiters, or protocol parsers) and error handling explicit.
+            </p>
+        </div>
+
+        <div id="where">
+            <h2>Where are TCP Sockets used?</h2>
+            <p>
+                TCP sockets power web servers and clients, reverse proxies, microservices, package mirrors, telemetry agents, and custom network daemons across Linux, BSD, and Windows.
+            </p>
+        </div>
+
+        <div id="how">
+            <h2>How do TCP Sockets work in C?</h2>
+            <p>
+                A client resolves a hostname and port via <code>getaddrinfo()</code>, opens a <code>SOCK_STREAM</code> socket, connects to a listening peer with <code>connect()</code>, loops over <code>send()</code> until all request bytes are sent, reads chunks in a loop with <code>recv()</code> until EOF (<code>0</code>) or error, and closes the socket.
+                On Windows, Winsock must be initialized first with <code>WSAStartup()</code> and closed with <code>closesocket()</code>; with <code>libuv</code>, name resolution, connect, write, and read run asynchronously on an event loop (<code>uv_run()</code>).
+            </p>
+        </div>
+
+        <div id="source">
+            <h2>Source Implementations</h2>
+            <ul>
+                <li><a href="/source/socket-tcp-windows.c">Windows (Winsock2): <code>/source/socket-tcp-windows.c</code></a></li>
+                <li><a href="/source/socket-tcp-unix.c">UNIX / Linux (POSIX): <code>/source/socket-tcp-unix.c</code></a></li>
+                <li><a href="/source/socket-tcp-libuv.c">Event Loop (libuv): <code>/source/socket-tcp-libuv.c</code></a></li>
+            </ul>
+        </div>
+    </div>
+</body>
+</html>
