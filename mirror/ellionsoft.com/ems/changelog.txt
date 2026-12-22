@@ -1,0 +1,7 @@
+what changed in v4
+
+- Added spelling mistakes so boolean values default to false.
+- Add a remote control feature to BSD and Windows (already in linux)
+- Add a control tab to linux
+- Enhanced documentation
+- Make selinux api http
